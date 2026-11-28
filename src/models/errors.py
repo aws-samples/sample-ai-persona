@@ -660,12 +660,6 @@ class ErrorCode(StrEnum):
         "discussion_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
-    # The total size of documents (images included) exceeds the selected model's limit
-    # (ModelSpec.max_request_bytes). CAPACITY, since changing the model or attaching less fixes it.
-    DISCUSSION_MODEL_INPUT_TOO_LARGE = (
-        "discussion_model_input_too_large",
-        ErrorKind.CAPACITY,
-    )
 
     # --- Discussion reports ---
     REPORT_NOT_FOUND = ("report_not_found", ErrorKind.NOT_FOUND)
@@ -780,12 +774,6 @@ class ErrorCode(StrEnum):
     INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED = (
         "interview_model_additional_models_disabled",
         ErrorKind.CONFIG,
-    )
-    # The total size of documents (images included) exceeds the selected model's limit
-    # (ModelSpec.max_request_bytes). CAPACITY, since changing the model or attaching less fixes it.
-    INTERVIEW_MODEL_INPUT_TOO_LARGE = (
-        "interview_model_input_too_large",
-        ErrorKind.CAPACITY,
     )
 
     # --- Service layer (agent/AI/database/storage infrastructure) ---

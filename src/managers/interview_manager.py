@@ -85,8 +85,6 @@ from .components.sharing_runtime import (
 )
 from .shared.agent_cleanup import dispose_agents
 from .shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
     validate_model_selection,
 )
 from .shared.structured_log import log_event
@@ -425,24 +423,6 @@ class InterviewManager:
             gpt_allowed=self._persona_model_policy.gpt_allowed,
         )
 
-    def _validate_document_size(
-        self, session: InterviewSession, documents: Sequence[DocumentRef]
-    ) -> None:
-        """Check the total document size against the selected model's max_request_bytes.
-
-        An interview accumulates documents across turns, so documents already
-        attached to the session are included in the total.
-        """
-        total_size = sum(d.file_size for d in list(session.documents) + list(documents))
-        validate_document_size_for_models(
-            total_size,
-            resolve_effective_persona_models(
-                session.persona_ids, session.persona_models
-            ),
-            InterviewValidationError,
-            ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE,
-        )
-
     # ==========================================================================
     # Owner and expiry
     # ==========================================================================
@@ -770,8 +750,6 @@ class InterviewManager:
                 continue
             uploads.append(self._file_attachments.attachable_file(principal, file_id))
         documents = [_document_ref(u) for u in uploads]
-        if documents:
-            self._validate_document_size(session, documents)
         return documents, self._contents(uploads)
 
     def _readable_attachment(

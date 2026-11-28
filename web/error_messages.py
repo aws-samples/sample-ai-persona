@@ -448,10 +448,6 @@ _CATALOG: dict[ErrorCode, str] = {
         "選択された GPT モデルは、いまは使えないように設定されています。"
         "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
     ),
-    ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE: (
-        "選択したモデルの入力サイズ上限（最大{max_size_mb:.1f}MB）を超えています。"
-        "モデルを変更するか、添付ドキュメントを減らしてください"
-    ),
     # --- Discussion reports ---
     ErrorCode.REPORT_NOT_FOUND: "レポートが見つかりません",
     ErrorCode.REPORT_LIMIT_REACHED: (
@@ -535,10 +531,6 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED: (
         "インタビューで選択された GPT モデルは、いまは使えないように設定されています。"
         "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
-    ),
-    ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE: (
-        "選択したモデルのインタビューでの入力サイズ上限（最大{max_size_mb:.1f}MB）を"
-        "超えています。モデルを変更するか、添付ドキュメントを減らしてください"
     ),
     # --- Personas ---
     # {field} is resolved to a display name via _FIELD_LABELS.

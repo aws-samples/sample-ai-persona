@@ -250,7 +250,7 @@ class TestAgentDiscussionSave:
 
         # R-02: an unusable document stops the discussion (no longer skipped)
         with raises_code(AgentDiscussionManagerError, ErrorCode.FILE_NOT_FOUND):
-            manager._load_and_attach_documents([FILE_1], [], None, principal=A)
+            manager._load_and_attach_documents([FILE_1], [], principal=A)
 
         world.files.attachable_file.assert_called_once_with(A, FILE_1)
         world.files.readable_file.assert_not_called()
@@ -263,9 +263,7 @@ class TestAgentDiscussionSave:
         with raises_code(
             AgentDiscussionManagerError, ErrorCode.DISCUSSION_OPERATION_FAILED
         ):
-            _agent_manager(world)._load_and_attach_documents(
-                [FILE_1], [], None, principal=A
-            )
+            _agent_manager(world)._load_and_attach_documents([FILE_1], [], principal=A)
 
 
 # Template image attachment on create/update now writes the body first, so it is

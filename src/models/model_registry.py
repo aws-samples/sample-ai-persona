@@ -41,10 +41,6 @@ class ModelSpec:
     provider: ModelProvider
     # Selectable only when the administrator allows it on the settings screen (GPT models)
     requires_admin_opt_in: bool = False
-    # Capability metadata. Actually used by the Manager layer's input size validation (not just stored).
-    max_image_bytes: int | None = None
-    max_request_bytes: int | None = None
-    supports_pdf: bool = True
     # The scope it belongs to (one ID belongs to exactly one scope) and the key that links the same model across scopes
     scope: InferenceScope = InferenceScope.GLOBAL
     base_model: str = ""

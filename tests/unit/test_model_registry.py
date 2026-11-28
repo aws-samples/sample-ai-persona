@@ -251,7 +251,6 @@ class TestResolveModelSpec:
         assert spec.display_name == "custom.model-v1"
         assert spec.provider == ModelProvider.BEDROCK
         assert spec.requires_admin_opt_in is False
-        assert spec.max_request_bytes is None
         assert spec.scope == InferenceScope.JP
 
     def test_unknown_scope_raises(self):
@@ -271,9 +270,3 @@ class TestDisplayNameFor:
     def test_jp_id_has_the_same_name_as_global(self):
         assert display_name_for(JP_HAIKU_4_5) == "Claude Haiku 4.5"
         assert display_name_for(GLOBAL_HAIKU_4_5) == "Claude Haiku 4.5"
-
-
-class TestRequestSizeLimit:
-    def test_no_model_has_a_request_byte_limit(self):
-        for spec in SUPPORTED_MODELS.values():
-            assert spec.max_request_bytes is None

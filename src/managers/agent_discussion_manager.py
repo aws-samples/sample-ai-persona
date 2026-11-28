@@ -69,8 +69,6 @@ from .components.sharing_runtime import (
 )
 from .shared.agent_cleanup import dispose_agents
 from .shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
     validate_model_selection,
 )
 
@@ -405,7 +403,6 @@ class AgentDiscussionManager:
         *,
         streaming: bool,
         document_ids: Optional[List[str]] = None,
-        persona_models: Optional[Dict[str, str]] = None,
     ) -> Generator[_Event, None, None]:
         """Run the rounds; always disposes the agents.
 
@@ -421,7 +418,7 @@ class AgentDiscussionManager:
             )
             documents, document_context, document_contents = (
                 self._load_and_attach_documents(
-                    document_ids, persona_agents, persona_models, principal=principal
+                    document_ids, persona_agents, principal=principal
                 )
             )
             yield ("documents", documents)
@@ -604,7 +601,6 @@ class AgentDiscussionManager:
         self,
         document_ids: Optional[List[str]],
         persona_agents: List[PersonaAgent],
-        persona_models: Optional[Dict[str, str]] = None,
         *,
         principal: Optional[Principal] = None,
     ) -> tuple:
@@ -648,19 +644,6 @@ class AgentDiscussionManager:
             metadata = load_documents_metadata(document_ids, read_file)
 
             if metadata:
-                # Apply the attachment size validation to the environment default model too
-                effective_persona_models = resolve_effective_persona_models(
-                    (agent.get_persona_id() for agent in persona_agents),
-                    persona_models,
-                )
-                total_size = sum(doc.get("file_size", 0) for doc in metadata)
-                validate_document_size_for_models(
-                    total_size,
-                    effective_persona_models,
-                    AgentDiscussionManagerError,
-                    ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-                )
-
                 document_context = build_document_context(metadata)
                 documents = [DocumentRef.from_dict(doc) for doc in metadata]
                 s3_service = service_factory.get_optional_s3_service()
@@ -1024,7 +1007,6 @@ class AgentDiscussionManager:
             facilitator,
             streaming=True,
             document_ids=document_ids,
-            persona_models=persona_models,
         ):
             if kind == "documents":
                 documents = data
@@ -1111,7 +1093,6 @@ class AgentDiscussionManager:
             facilitator,
             streaming=False,
             document_ids=document_ids,
-            persona_models=persona_models,
         ):
             if kind == "documents":
                 documents = data

@@ -750,33 +750,6 @@ class TestAttachments:
         assert reply.excluded_files == []
         world.files.readable_file.assert_called_with(OWNER, FILE_1)
 
-    def test_size_is_checked_for_the_models(self, manager, world, tmp_path):
-        """No listed model has a request limit, so a limited spec stands in for one."""
-        from src.models.model_registry import InferenceScope, ModelProvider, ModelSpec
-
-        limited = ModelSpec(
-            model_id="limited.model",
-            display_name="Limited",
-            provider=ModelProvider.BEDROCK,
-            max_request_bytes=int(3.5 * 1024 * 1024),
-            scope=InferenceScope.GLOBAL,
-            base_model="limited",
-        )
-        world.files.attachable_file.side_effect = lambda p, i: _upload(
-            tmp_path, i, size=5 * 1024 * 1024
-        )
-        session = _start(manager, world)
-        with (
-            patch(
-                "src.managers.shared.model_validation.resolve_model_spec",
-                return_value=limited,
-            ),
-            raises_code(
-                InterviewValidationError, ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE
-            ),
-        ):
-            manager.send_user_message(OWNER, session.id, "見て", [FILE_1])
-
 
 # =============================================================================
 # Save

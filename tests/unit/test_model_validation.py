@@ -5,15 +5,11 @@ InterviewManager.
 """
 
 import pytest
-from unittest.mock import patch
 
 from src.models.errors import CodedError, ErrorCode
 from src.managers.agent_discussion_manager import AgentDiscussionManagerError
 from src.managers.interview_manager import InterviewValidationError
-from src.models.model_registry import InferenceScope, ModelProvider, ModelSpec
 from src.managers.shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
     validate_model_selection,
 )
 from tests.error_helpers import raises_code
@@ -146,95 +142,3 @@ class TestValidateModelSelectionByScope:
             {"p1": "global.anthropic.claude-haiku-5-5", "p2": None}, gpt_allowed=allowed
         )
         assert calls == []
-
-
-class TestResolveEffectivePersonaModels:
-    """Tests for filling in config.AGENT_MODEL_ID for personas with no selection.
-
-    config.AGENT_MODEL_ID may be set to any model by the environment, so personas
-    with no persona_models selection (treated as None) must also be validated as models
-    that are actually called.
-    """
-
-    def test_unselected_persona_falls_back_to_agent_model_id(self):
-        with patch("src.managers.shared.model_validation.config") as mock_config:
-            mock_config.AGENT_MODEL_ID = LUNA
-            resolved = resolve_effective_persona_models(["persona-1"], None)
-
-        assert resolved == {"persona-1": LUNA}
-
-    def test_selected_persona_keeps_explicit_choice(self):
-        with patch("src.managers.shared.model_validation.config") as mock_config:
-            mock_config.AGENT_MODEL_ID = LUNA
-            resolved = resolve_effective_persona_models(
-                ["persona-1"], {"persona-1": TERRA}
-            )
-
-        assert resolved == {"persona-1": TERRA}
-
-
-_LIMITED = ModelSpec(
-    model_id="limited.model",
-    display_name="Limited",
-    provider=ModelProvider.BEDROCK,
-    max_request_bytes=int(3.5 * 1024 * 1024),
-    scope=InferenceScope.GLOBAL,
-    base_model="limited",
-)
-
-
-@pytest.fixture
-def limited_model(monkeypatch):
-    """No listed model has a request size limit, so a limited spec stands in for one."""
-    import src.managers.shared.model_validation as module
-
-    real = module.resolve_model_spec
-
-    def resolve(model_id, scope, default):
-        if model_id == _LIMITED.model_id:
-            return _LIMITED
-        return real(model_id, scope, default)
-
-    monkeypatch.setattr(module, "resolve_model_spec", resolve)
-
-
-class TestValidateDocumentSizeForModels:
-    """Tests for the total document size check against a model's max_request_bytes."""
-
-    def test_over_limit_raises_capacity_error(self, limited_model):
-        with pytest.raises(_DummyError) as exc_info:
-            validate_document_size_for_models(
-                4 * 1024 * 1024,  # 4MB > 3.5MB limit
-                {"persona-1": _LIMITED.model_id},
-                _DummyError,
-                ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-            )
-
-        assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE
-
-    def test_under_limit_passes(self, limited_model):
-        validate_document_size_for_models(
-            1 * 1024 * 1024,  # 1MB < 3.5MB limit
-            {"persona-1": _LIMITED.model_id},
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-        )  # verify no exception is raised
-
-    def test_no_persona_models_skips_validation(self):
-        validate_document_size_for_models(
-            100 * 1024 * 1024,  # 100MB
-            None,
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-        )
-
-    @pytest.mark.parametrize(
-        "model_id", ["global.anthropic.claude-haiku-4-5-20251001-v1:0", TERRA, LUNA]
-    )
-    def test_listed_models_have_no_limit(self, model_id):
-        validate_document_size_for_models(
-            100 * 1024 * 1024,  # 100MB
-            {"persona-1": model_id},
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-        )

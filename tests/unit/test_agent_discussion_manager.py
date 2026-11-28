@@ -548,47 +548,17 @@ class TestRounds:
 
         Document loading used to sit outside the try block, so on validation
         failure the finally clause's cleanup_agents never ran and resources
-        leaked. A PDF over a model's 3.5MB request limit is attached to trigger
-        the size-validation failure (no listed model has a limit, so one is
-        stood in).
+        leaked. A document that cannot be attached triggers the failure.
         """
-        from datetime import datetime, timezone
-
-        from src.models.model_registry import InferenceScope, ModelProvider, ModelSpec
-
-        from src.models.uploaded_file import UploadedFile
-
         files = Mock()
-        files.attachable_file.return_value = UploadedFile.create_new(
-            owner_sub=OWNER.sub,
-            file_type="discussion_document",
-            original_filename="test.pdf",
-            file_size=5 * 1024 * 1024,
-            file_hash="h",
-            mime_type="application/pdf",
-            now=datetime.now(timezone.utc),
-        ).with_path("path/to/test.pdf")
+        files.attachable_file.side_effect = CodedError(
+            "not attachable", code=ErrorCode.FILE_NOT_FOUND
+        )
         manager = _manager(file_attachments=files)
         agents = [Mock(spec=PersonaAgent), Mock(spec=PersonaAgent)]
         facilitator = Mock(spec=FacilitatorAgent)
 
-        limited = ModelSpec(
-            model_id="limited.model",
-            display_name="Limited",
-            provider=ModelProvider.BEDROCK,
-            max_request_bytes=int(3.5 * 1024 * 1024),
-            scope=InferenceScope.GLOBAL,
-            base_model="limited",
-        )
-        with (
-            patch(
-                "src.managers.shared.model_validation.resolve_model_spec",
-                return_value=limited,
-            ),
-            raises_code(
-                AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE
-            ),
-        ):
+        with raises_code(AgentDiscussionManagerError, ErrorCode.FILE_NOT_FOUND):
             _run_rounds(
                 manager,
                 [sample_persona, sample_persona_2],
@@ -596,7 +566,6 @@ class TestRounds:
                 agents,
                 facilitator,
                 document_ids=["doc-1"],
-                persona_models={sample_persona.id: limited.model_id},
             )
 
         for agent in agents:
