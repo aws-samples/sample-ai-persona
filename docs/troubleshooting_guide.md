@@ -362,8 +362,7 @@ console.log('SSE supported:', typeof EventSource !== 'undefined');
 | ラウンド数は1以上で指定してください / 10以下で指定してください | ラウンド数が範囲外 | 1〜10で指定 |
 | ドキュメントの合計サイズが制限を超えています（最大32MB） | 添付合計が32MB超 | ファイルを減らすかサイズを削減 |
 | 選択されたモデルは利用できません。設定を確認してください | 未対応のmodel_id（フォーム改竄・古いUI等） | ページを再読み込みしてモデルを選び直す |
-| 選択されたモデルは現在無効化されています。管理者に設定の有効化を依頼してください | 追加ペルソナベースモデル（GPT-5.6 Terra/Luna、Gemma 4 31B）を選択したが管理者が未有効化 | Claude系モデルに変更するか、管理者に有効化を依頼 |
-| 選択したモデルの入力サイズ上限（最大…MB）を超えています。… | 選択モデル（Gemma 4 31B等）のリクエストサイズ上限を超過 | モデルを変更するか、添付ドキュメントを減らす |
+| 選択された GPT モデルは、いまは使えないように設定されています。… | GPT モデル（GPT-6.1 Terra/GPT-6 Luna）を選択したが、管理者がシステム設定の「GPT モデル」を OFF にしている | Claude系モデルに変更するか、管理者に ON にするよう依頼 |
 | レポートは最大3件まで保存できます。不要なレポートを削除してください。 | 1議論あたりのレポート上限 | 既存レポートを削除してから保存 |
 | レポートが見つかりません | 削除済み等でレポート不在 | 一覧を再読み込み |
 | 議論の処理中にエラーが発生しました。… | 内部エラー | 時間をおいて再試行。詳細はサーバーログを参照 |
@@ -517,11 +516,12 @@ echo $AWS_ACCESS_KEY_ID
    - 必要な権限: `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`
    - マスアンケートは Step Functions のステートマシンのロールが `bedrock:InvokeModel` を呼ぶ。
      アプリには `states:StartExecution`・`states:DescribeExecution`・`states:StopExecution` が要る
-   - 追加ペルソナベースモデル（GPT-5.6 Terra/Luna、Gemma 4 31B）使用時:
-     `bedrock-mantle:CreateInference`, `bedrock-mantle:CallWithBearerToken`
-     （`ENABLE_ADDITIONAL_PERSONA_MODELS=true` / CDKパラメータ `enableAdditionalPersonaModels: true`
-     の場合のみ必要。既存のAWS認証情報から短期Bearerトークンを生成して呼び出すため、
-     長期APIキーの発行は不要）
+   - GPT モデル（GPT-6.1 Terra/GPT-6 Luna）使用時: 既定の project
+     （`arn:aws:bedrock:<リージョン>:<アカウント>:project/default`）への `bedrock:InvokeModel`・
+     `bedrock:InvokeModelWithResponseStream` と `bedrock:CallWithBearerToken`
+     （`ENABLE_ADDITIONAL_PERSONA_MODELS=true` の場合のみ必要。CDK は公開の構成で推論の範囲が
+     `global` のときに自動で付ける。既存のAWS認証情報から短期Bearerトークンを生成して
+     bedrock-runtime の Responses API を呼ぶため、長期APIキーの発行は不要）
 
 #### 問題: Bedrock APIレート制限
 

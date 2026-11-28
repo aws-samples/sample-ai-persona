@@ -143,10 +143,9 @@ describe('createDevStage（U9、bin/app.ts と同じ組み立て）', () => {
     }
   });
 
-  test('overrides の enableAdditionalPersonaModels と enableWaf が効き、devParameter は書き換えない', () => {
+  test('overrides の enableWaf が効き、devParameter は書き換えない。公開の global は GPT モデルを提供する', () => {
     const s = createDevStage(new cdk.App(), {
       account: ACCOUNT,
-      enableAdditionalPersonaModels: true,
       enableWaf: false,
     });
     Template.fromStack(edgeOf(s)).resourceCountIs('AWS::WAFv2::WebACL', 0);
@@ -160,7 +159,6 @@ describe('createDevStage（U9、bin/app.ts と同じ組み立て）', () => {
     );
     expect(env.ENABLE_ADDITIONAL_PERSONA_MODELS).toBe('true');
     expect(devParameter.enableWaf).toBe(true);
-    expect(devParameter.enableAdditionalPersonaModels).toBe(false);
 
     const defaults = createDevStage(new cdk.App(), { account: ACCOUNT });
     Template.fromStack(edgeOf(defaults)).resourceCountIs('AWS::WAFv2::WebACL', 1);

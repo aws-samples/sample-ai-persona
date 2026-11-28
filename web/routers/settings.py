@@ -137,6 +137,9 @@ async def settings_page(request: Request) -> Any:
             "show_advanced_generation_settings": (
                 settings_manager.is_advanced_generation_section_offered()
             ),
+            "show_persona_models_settings": (
+                settings_manager.is_persona_models_section_offered()
+            ),
         },
     )
 
@@ -577,6 +580,79 @@ async def save_advanced_generation(
         return toast_response(e, status_code=500)
     trigger = {"showToast": {"message": _SAVED_TOAST, "type": "success"}}
     return _advanced_section(request, view, headers={"HX-Trigger": json.dumps(trigger)})
+
+
+def _persona_models_section(
+    request: Request,
+    view: Any,
+    *,
+    status_code: int = 200,
+    error: Optional[str] = None,
+    headers: Optional[dict[str, str]] = None,
+) -> Any:
+    return templates.TemplateResponse(
+        request,
+        "settings/partials/persona_models_settings.html",
+        {"request": request, "view": view, "error": error},
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+@router.get("/persona-models", response_class=HTMLResponse)
+async def persona_models_section(request: Request) -> Any:
+    """GPT model section (404 without settings:manage)."""
+    view = await _run(
+        get_settings_manager().persona_models_section, _principal(request)
+    )
+    return _persona_models_section(request, view)
+
+
+@router.post("/persona-models", response_class=HTMLResponse)
+async def save_persona_models(
+    request: Request,
+    allow_gpt: str = Form(""),
+    version: str = Form(""),
+) -> Any:
+    """Save the GPT model section (403 without permission).
+
+    Bad input gives 400 with the reason in the section. A version conflict gives 409 with the
+    section showing the latest values. Success gives the new version's section and a toast.
+    """
+    principal = _principal(request)
+    manager = get_settings_manager()
+    form = {"allow_gpt": allow_gpt, "version": version}
+    try:
+        view = await _run(manager.save_persona_models_setting, principal, form)
+    except SettingsManagerError as e:
+        if error_kind_of(e) in _ACCESS_KINDS:
+            raise
+        code = error_payload(e)["error_code"]
+        if code == ErrorCode.SETTINGS_VERSION_CONFLICT.value:
+            logger.info("persona model setting lost its version")
+            latest = await _run(manager.persona_models_section, principal)
+            return mark_renderable(
+                _persona_models_section(
+                    request,
+                    latest.update(notice="conflict"),
+                    status_code=409,
+                    error=user_message_for(e),
+                )
+            )
+        if is_correctable(e):
+            logger.info("persona model setting refused")
+            current = await _run(manager.persona_models_section, principal)
+            return mark_renderable(
+                _persona_models_section(
+                    request, current, status_code=400, error=user_message_for(e)
+                )
+            )
+        logger.warning("persona model setting not saved", exc_info=True)
+        return toast_response(e, status_code=500)
+    trigger = {"showToast": {"message": _SAVED_TOAST, "type": "success"}}
+    return _persona_models_section(
+        request, view, headers={"HX-Trigger": json.dumps(trigger)}
+    )
 
 
 @router.get("/data-agent/status", response_class=HTMLResponse)

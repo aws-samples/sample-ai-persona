@@ -1,7 +1,9 @@
 """DynamoDB reads of application settings (``AppSettings``).
 
-PK ``setting_key``. It holds the advanced generation setting: when it is
-missing, ``AdvancedGenerationPolicy`` opens the feature to administrators only.
+PK ``setting_key``. It holds the advanced generation setting (when it is
+missing, ``AdvancedGenerationPolicy`` opens the feature to administrators only)
+and the persona model setting (when it is missing, ``PersonaModelPolicy``
+keeps the GPT models off).
 It is written with the optimistic ``version``: the
 version read is the condition of the conditional ``PutItem``.
 """
@@ -20,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 #: The item that holds the advanced generation (beta) setting.
 ADVANCED_GENERATION_SETTING_KEY = "advanced_generation"
+#: The item that holds whether the GPT models may be chosen.
+PERSONA_MODELS_SETTING_KEY = "persona_models"
 
 
 class AppSettingsStoreError(CodedError):
@@ -84,7 +88,7 @@ class AppSettingsStore:
         written with ``version = expected_version + 1``.
 
         Args:
-            setting_key: The setting (``advanced_generation``).
+            setting_key: The setting (``advanced_generation``, ``persona_models``).
             item: The values to write (``updated_by``, ``updated_at`` included).
             expected_version: The version read when the section was opened.
 

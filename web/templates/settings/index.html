@@ -21,6 +21,21 @@
     </section>
     {% endif %}
 
+    <!-- Whether GPT models can be chosen in discussions and interviews. Not shown where GPT cannot be offered (closed network, jp scope). -->
+    {% if show_persona_models_settings %}
+    <section aria-labelledby="persona-models-settings-title" class="bg-white rounded-lg shadow-md p-6 mb-6">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <h2 id="persona-models-settings-title" class="text-lg font-semibold text-gray-700">モデル拡張オプション</h2>
+            {{ feature_badges(["インタビュー", "議論"]) }}
+        </div>
+        <p class="text-xs text-gray-500 mb-4">しっかり議論とインタビューで、ペルソナやファシリテーターに GPT モデルを選べるようにするかを決めます</p>
+        <div id="persona-models-settings" hx-get="/settings/persona-models" hx-trigger="load"
+             data-testid="persona-models-settings">
+            <p class="text-sm text-gray-500">読み込み中…</p>
+        </div>
+    </section>
+    {% endif %}
+
     <!-- Data integration + dataset management (one card) -->
     <div class="bg-white rounded-lg shadow-md p-6 mb-6">
         <div class="flex flex-wrap items-center gap-2 mb-4">

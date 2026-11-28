@@ -222,7 +222,6 @@ export class AppStack extends Stack {
         bedrockModelId: parameter.bedrockModelId,
         agentModelId: parameter.agentModelId,
         surveyModelId: parameter.surveyModelId,
-        enableAdditionalPersonaModels: parameter.enableAdditionalPersonaModels,
       });
     const closed = profile.closedNetwork;
     // Inference ARNs: the same list for the task role and the cdk-nag suppressions
@@ -639,13 +638,6 @@ export class AppStack extends Stack {
       ['IAM5[Action::kms:GenerateDataKey*]', 'IAM5[Action::kms:ReEncrypt*]'],
       NAG_REASONS.kmsDataKeyActions,
     );
-    if (parameter.enableAdditionalPersonaModels) {
-      acknowledgeAll(
-        taskPolicy,
-        [iam5ResourceId(this, `arn:${this.partition}:bedrock-mantle:*:${this.account}:project/*`)],
-        NAG_REASONS.mantleProject,
-      );
-    }
 
     const executionRole = app.taskDefinition.executionRole;
     if (!executionRole) {
@@ -751,7 +743,9 @@ export class AppStack extends Stack {
       // The three model IDs come from ResolvedProfile (explicit values or the range defaults)
       BEDROCK_MODEL_ID: profile.modelIds.bedrockModelId,
       AGENT_MODEL_ID: profile.modelIds.agentModelId,
-      ENABLE_ADDITIONAL_PERSONA_MODELS: String(parameter.enableAdditionalPersonaModels ?? false),
+      // Decided by the profile (public + global only); the administrator's switch in the app
+      // decides whether users may actually choose them
+      ENABLE_ADDITIONAL_PERSONA_MODELS: String(profile.additionalPersonaModelsOffered),
       // Optional, so default to true when unset. Avoids passing String(undefined) as "undefined"
       ENABLE_DATASET_ANALYSIS: String(parameter.enableDatasetAnalysis ?? true),
       // Kill switch for advanced generation (beta). The closed Stage overrides it with false from closedFeatureEnvironment
@@ -1029,17 +1023,18 @@ export class AppStack extends Stack {
         resources: [parameter.dataAgentRuntimeArn, `${parameter.dataAgentRuntimeArn}/*`],
       }));
     }
-    if (parameter.enableAdditionalPersonaModels) {
-      // Additional persona base models (non-Anthropic models via Bedrock Mantle). CreateInference is limited
-      // to this account's project. The region is * because the app's resolve_call_region sends unsupported
-      // regions to us-east-1, so the stack region and the call region differ
+    if (profile.additionalPersonaModelsOffered) {
+      // GPT models through the OpenAI Responses API on bedrock-runtime. The inference profile and
+      // foundation model ARNs are already in inferenceArns (global); these APIs also authorize
+      // against this account's default project in the Stack's region
       taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
-        actions: ['bedrock-mantle:CreateInference'],
-        resources: [`arn:${partition}:bedrock-mantle:*:${account}:project/*`],
+        actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
+        resources: [`arn:${partition}:bedrock:${this.region}:${account}:project/default`],
       }));
-      // CallWithBearerToken has no resource type, so it stays * (exception)
+      // The Bearer token minted from the task's credentials. CallWithBearerToken has no resource
+      // type, so it stays * (exception)
       taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
-        actions: ['bedrock-mantle:CallWithBearerToken'],
+        actions: ['bedrock:CallWithBearerToken'],
         resources: ['*'],
       }));
     }

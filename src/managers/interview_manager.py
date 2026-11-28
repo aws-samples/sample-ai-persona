@@ -75,6 +75,7 @@ from .components.discussion_records import DiscussionRecords
 from .components.file_attachments import FileAttachments
 from .components.participant_reader import ParticipantReader
 from .components.persona_agent_integration import PersonaAgentIntegration
+from .components.persona_model_policy import PersonaModelPolicy
 from .components.resource_lookup import ResourceLookup
 from .components.sharing_runtime import (
     AccessParts,
@@ -239,6 +240,7 @@ class InterviewManager:
         resource_lookup: Optional[ResourceLookup] = None,
         s3_service: Optional["S3Service"] = None,
         clock: Callable[[], datetime] = _utc_now,
+        persona_model_policy: Optional[PersonaModelPolicy] = None,
     ):
         """
         Initialize interview manager.
@@ -257,6 +259,8 @@ class InterviewManager:
             resource_lookup: Usage scopes of organization assets
             s3_service: Reads attachments kept on S3 (the singleton when omitted)
             clock: Aware UTC now (tests replace it)
+            persona_model_policy: Whether the GPT models may be chosen (built on
+                the settings store singleton on first use when omitted)
         """
         self.logger = logging.getLogger(__name__)
         self.agent_service = agent_service or service_factory.get_agent_service()
@@ -280,6 +284,7 @@ class InterviewManager:
         self._attachments = file_attachments
         self._s3 = s3_service
         self._clock = clock
+        self._model_policy = persona_model_policy
 
         # This task's agents, keyed by (session_id, owner_sub)
         self._local: Dict[tuple[str, str], _LocalAgents] = {}
@@ -288,6 +293,14 @@ class InterviewManager:
         self.logger.info("Interview Manager initialized")
 
     # --- Components (lazily obtained) ------------------------------------------------------------
+
+    @property
+    def _persona_model_policy(self) -> PersonaModelPolicy:
+        if self._model_policy is None:
+            self._model_policy = PersonaModelPolicy(
+                service_factory.get_app_settings_store()
+            )
+        return self._model_policy
 
     @property
     def _discussion_records(self) -> DiscussionRecords:
@@ -396,8 +409,8 @@ class InterviewManager:
     ) -> None:
         """Check that the selected model_id is available.
 
-        An unsupported model_id is VALIDATION; an additional persona base model
-        while ENABLE_ADDITIONAL_PERSONA_MODELS is off is CONFIG.
+        An unsupported model_id is VALIDATION; a GPT model while the
+        administrator has not allowed it is CONFIG.
         """
         validate_model_selection(
             model_ids,
@@ -409,12 +422,13 @@ class InterviewManager:
                     f"unsupported model_id {model_id!r} for persona {persona_id!r}"
                 )
             ),
+            gpt_allowed=self._persona_model_policy.gpt_allowed,
         )
 
     def _validate_document_size(
         self, session: InterviewSession, documents: Sequence[DocumentRef]
     ) -> None:
-        """Check the total document size against the selected model's max_request_bytes (Gemma4 etc.).
+        """Check the total document size against the selected model's max_request_bytes.
 
         An interview accumulates documents across turns, so documents already
         attached to the session are included in the total.
@@ -933,7 +947,7 @@ class InterviewManager:
                     )
                 )
             except AgentConfigurationError as e:
-                # Configuration shortfalls such as disabled additional persona base models are reported immediately as CONFIG
+                # Configuration shortfalls such as a missing OpenAI SDK extra for the GPT models are reported immediately as CONFIG
                 self.logger.error(
                     f"Configuration error creating agent for persona {persona.name}: "
                     f"{type(e).__name__}"

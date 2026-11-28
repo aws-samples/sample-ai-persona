@@ -141,7 +141,7 @@ exports[`公開の Stage AIPersonaDev の写し（変更の前に固定、NFR7.1
   "DISCUSSION_MESSAGES_TABLE_NAME": "Import(AIPersonaDev-Data:ExportsOutputRefDatabaseDiscussionMessages7B2C7FCDF5DD75E7)",
   "DISCUSSION_REPORTS_TABLE_NAME": "Import(AIPersonaDev-Data:ExportsOutputRefDatabaseDiscussionReportsA61FA565D4EBAEB2)",
   "DYNAMODB_REGION": "ap-northeast-1",
-  "ENABLE_ADDITIONAL_PERSONA_MODELS": "false",
+  "ENABLE_ADDITIONAL_PERSONA_MODELS": "true",
   "ENABLE_ADVANCED_GENERATION": "true",
   "ENABLE_DATASET_ANALYSIS": "true",
   "ENABLE_LONG_TERM_MEMORY": "true",
@@ -221,6 +221,7 @@ exports[`公開の Stage AIPersonaDev の写し（変更の前に固定、NFR7.1
   {
     "Action": [
       "bedrock-agentcore:ListMemories",
+      "bedrock:CallWithBearerToken",
       "dynamodb:ListTables",
     ],
     "Effect": "Allow",
@@ -417,6 +418,14 @@ exports[`公開の Stage AIPersonaDev の写し（変更の前に固定、NFR7.1
       "Import(AIPersonaDev-Data:ExportsOutputFnGetAttMemoryMemoryArn678119FD)",
       "Import(AIPersonaDev-Data:ExportsOutputFnGetAttMemoryMemoryArn678119FD)/*",
     ],
+  },
+  {
+    "Action": [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+    ],
+    "Effect": "Allow",
+    "Resource": "arn:aws:bedrock:ap-northeast-1:123456789012:project/default",
   },
   {
     "Action": [

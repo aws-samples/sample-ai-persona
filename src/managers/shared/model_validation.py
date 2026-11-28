@@ -37,23 +37,27 @@ def validate_model_selection(
         model_id: f"unsupported model_id {model_id!r} for {identifier!r}"
     ),
     disabled_message: Callable[[str], str] = (
-        lambda model_id: f"model {model_id!r} requires Mantle but "
-        "ENABLE_ADDITIONAL_PERSONA_MODELS is disabled"
+        lambda model_id: f"model {model_id!r} needs the administrator's opt-in, "
+        "which is off"
     ),
+    *,
+    gpt_allowed: Callable[[], bool],
 ) -> None:
     """Check that the selected model_ids are available.
 
-    An unsupported model_id raises ``unsupported_code``; an additional-persona
-    base model while ENABLE_ADDITIONAL_PERSONA_MODELS is off raises
-    ``disabled_code``.
+    An unsupported model_id raises ``unsupported_code``; a model that needs the
+    administrator's opt-in (the GPT models) while it is off raises ``disabled_code``.
 
     Args:
         model_ids: {identifier: model_id} map to check (None means the default model; skipped).
         error_cls: Exception class to raise (the caller's domain exception).
         unsupported_code: ErrorCode for an unsupported model_id.
-        disabled_code: ErrorCode when additional-persona base models are disabled.
+        disabled_code: ErrorCode when the GPT models are not allowed.
         unsupported_message: (identifier, model_id) -> log message.
         disabled_message: model_id -> log message.
+        gpt_allowed: Whether the administrator allows the GPT models. Called only
+            when an opt-in model is chosen, so Claude-only selections never read
+            the setting.
     """
     if not model_ids:
         return
@@ -66,7 +70,7 @@ def validate_model_selection(
                 code=unsupported_code,
             )
         spec = _called_spec(model_id)
-        if spec.requires_mantle and not config.ENABLE_ADDITIONAL_PERSONA_MODELS:
+        if spec.requires_admin_opt_in and not gpt_allowed():
             raise error_cls(
                 disabled_message(model_id),
                 code=disabled_code,
@@ -79,10 +83,10 @@ def resolve_effective_persona_models(
 ) -> Dict[str, str]:
     """Fill personas without a selection with config.AGENT_MODEL_ID (the environment default).
 
-    The environment default may be set to a Mantle-family model such as Gemma4,
-    so attachment type/size checks must cover the model actually called, not only
-    explicitly chosen ones (skipping the check when persona_models is None would
-    let a Mantle-family default bypass the size and type limits).
+    The environment default may be set to any listed model, so attachment
+    size checks must cover the model actually called, not only explicitly
+    chosen ones (skipping the check when persona_models is None would let the
+    default bypass the limits).
 
     Args:
         persona_ids: Target persona IDs (discussion passes persona_agent; interview
@@ -112,7 +116,7 @@ def validate_document_size_for_models(
         )
     ),
 ) -> None:
-    """Check the total document size against the selected model's max_request_bytes (Gemma4 etc.).
+    """Check the total document size against the selected model's max_request_bytes.
 
     The limit is the effective one after allowing for base64 overhead (about 4/3).
 

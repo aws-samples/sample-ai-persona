@@ -157,7 +157,10 @@ def _manager(store, world, clock, agents, **kwargs) -> InterviewManager:
         resource_lookup=world.lookup,
         s3_service=None,
         clock=clock,
-        **kwargs,
+        **{
+            "persona_model_policy": Mock(gpt_allowed=Mock(return_value=False)),
+            **kwargs,
+        },
     )
 
 
@@ -251,14 +254,33 @@ class TestStart:
             _start(manager, world, persona_models={"p1": "unknown.model-id"})
 
     @patch("src.managers.shared.model_validation.config")
-    def test_additional_models_disabled(self, mock_config, manager, world):
-        mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = False
+    def test_gpt_not_allowed(self, mock_config, manager, world):
         mock_config.INFERENCE_SCOPE = "global"
         with raises_code(
             InterviewValidationError,
             ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
         ):
-            _start(manager, world, persona_models={"p1": "openai.gpt-5.6-terra"})
+            _start(manager, world, persona_models={"p1": "global.openai.gpt-6.1-terra"})
+
+    @patch("src.managers.shared.model_validation.config")
+    def test_gpt_allowed_keeps_the_choice(
+        self, mock_config, store, world, clock, agents
+    ):
+        mock_config.INFERENCE_SCOPE = "global"
+        mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
+        manager = _manager(
+            store,
+            world,
+            clock,
+            agents,
+            persona_model_policy=Mock(gpt_allowed=Mock(return_value=True)),
+        )
+        session = _start(
+            manager, world, persona_models={"p1": "global.openai.gpt-6-luna"}
+        )
+        assert store.get(session.id).persona_models == {
+            "p1": "global.openai.gpt-6-luna"
+        }
 
     def test_persona_models_are_kept(self, manager, world, store):
         session = _start(
@@ -729,17 +751,29 @@ class TestAttachments:
         world.files.readable_file.assert_called_with(OWNER, FILE_1)
 
     def test_size_is_checked_for_the_models(self, manager, world, tmp_path):
-        from src.config import config
+        """No listed model has a request limit, so a limited spec stands in for one."""
+        from src.models.model_registry import InferenceScope, ModelProvider, ModelSpec
 
+        limited = ModelSpec(
+            model_id="limited.model",
+            display_name="Limited",
+            provider=ModelProvider.BEDROCK,
+            max_request_bytes=int(3.5 * 1024 * 1024),
+            scope=InferenceScope.GLOBAL,
+            base_model="limited",
+        )
         world.files.attachable_file.side_effect = lambda p, i: _upload(
             tmp_path, i, size=5 * 1024 * 1024
         )
-        with patch.object(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", True):
-            session = _start(
-                manager, world, persona_models={"p1": "google.gemma-4-31b"}
-            )
-        with raises_code(
-            InterviewValidationError, ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE
+        session = _start(manager, world)
+        with (
+            patch(
+                "src.managers.shared.model_validation.resolve_model_spec",
+                return_value=limited,
+            ),
+            raises_code(
+                InterviewValidationError, ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE
+            ),
         ):
             manager.send_user_message(OWNER, session.id, "見て", [FILE_1])
 

@@ -100,6 +100,8 @@ class ApiWorld:
             owners=w.owners,
             s3_service=self.s3,
         )
+        # The administrator's GPT switch (off unless a test turns it on)
+        self.model_policy = Mock(gpt_allowed=Mock(return_value=False))
         self.agent_discussions = AgentDiscussionManager(
             agent_service=self.agent_service,
             dataset_store=Mock(),
@@ -110,6 +112,7 @@ class ApiWorld:
             participants=w.participants,
             resource_lookup=w.lookup,
             ai_service=self.ai,
+            persona_model_policy=self.model_policy,
         )
         self.reports = ReportManager(
             ai_service=self.ai,

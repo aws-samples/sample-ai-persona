@@ -17,7 +17,6 @@ export interface ClosedDevStageOverrides {
 export interface DevStageOverrides {
   /** Target account. Defaults to devParameter.env.account (CDK_DEFAULT_ACCOUNT). */
   account?: string;
-  enableAdditionalPersonaModels?: AppParameter['enableAdditionalPersonaModels'];
   enableWaf?: AppParameter['enableWaf'];
 }
 
@@ -28,10 +27,9 @@ export interface DevStageOverrides {
  * a copy with overrides layered on top is passed.
  */
 export function createDevStage(app: App, overrides: DevStageOverrides = {}): AIPersonaStage {
-  const { account, enableAdditionalPersonaModels, enableWaf } = overrides;
+  const { account, enableWaf } = overrides;
   const parameter: AppParameter = {
     ...devParameter,
-    ...(enableAdditionalPersonaModels !== undefined ? { enableAdditionalPersonaModels } : {}),
     ...(enableWaf !== undefined ? { enableWaf } : {}),
   };
   return new AIPersonaStage(app, 'AIPersonaDev', { parameter, account, deploymentMode: 'public' });

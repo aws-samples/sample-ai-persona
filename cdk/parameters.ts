@@ -90,10 +90,6 @@ export interface AppParameter {
    */
   bedrockModelId?: string;
   agentModelId?: string;
-  // Whether the additional persona base models (GPT-5.6 Terra/Luna, Gemma 4 31B: non-Anthropic
-  // models called through Bedrock Mantle) can be chosen (default false).
-  // When on, the task role gets the bedrock-mantle permissions.
-  enableAdditionalPersonaModels?: boolean;
 
   // Mass survey (on-demand inference from Step Functions). All three may be left out
   /** Model that writes the answers. Left out: the scope's default (Haiku 5.5). Only global.* or jp.* inference profile IDs. */
@@ -144,7 +140,6 @@ export const devParameter: AppParameter = {
   agentCoreMemoryEventExpiryDays: 30,
 
   // Inference scope and model IDs left out (scope global, the scope's default models)
-  enableAdditionalPersonaModels: false,
 
   // Mass survey
   surveyS3Prefix: 'survey-results/',
@@ -200,7 +195,6 @@ export const prodParameter: AppParameter = {
   agentCoreMemoryEventExpiryDays: 90,
 
   // Inference scope and model IDs left out (scope global, the scope's default models)
-  enableAdditionalPersonaModels: false,
 
   // Mass survey
   surveyS3Prefix: 'survey-results/',

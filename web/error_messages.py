@@ -445,7 +445,8 @@ _CATALOG: dict[ErrorCode, str] = {
         "選択されたモデルは利用できません。設定を確認してください"
     ),
     ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED: (
-        "選択されたモデルは現在無効化されています。管理者に設定の有効化を依頼してください"
+        "選択された GPT モデルは、いまは使えないように設定されています。"
+        "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
     ),
     ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE: (
         "選択したモデルの入力サイズ上限（最大{max_size_mb:.1f}MB）を超えています。"
@@ -532,8 +533,8 @@ _CATALOG: dict[ErrorCode, str] = {
         "選択されたモデルはインタビューで利用できません。設定を確認してください"
     ),
     ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED: (
-        "選択されたモデルは現在無効化されています。"
-        "管理者にインタビュー用モデル設定の有効化を依頼してください"
+        "インタビューで選択された GPT モデルは、いまは使えないように設定されています。"
+        "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
     ),
     ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE: (
         "選択したモデルのインタビューでの入力サイズ上限（最大{max_size_mb:.1f}MB）を"
@@ -615,7 +616,7 @@ _CATALOG: dict[ErrorCode, str] = {
     ),
     # --- Service layer (never reached because the Manager layer always converts to its own domain exception) ---
     ErrorCode.AGENT_SDK_UNAVAILABLE: "エージェントSDKが利用できません",
-    ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED: "選択されたモデルは現在無効化されています",
+    ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED: "選択されたモデルはいまは使えません",
     ErrorCode.AGENT_INITIALIZATION_FAILED: "エージェントの初期化に失敗しました",
     ErrorCode.AGENT_COMMUNICATION_FAILED: "エージェントとの通信に失敗しました",
     ErrorCode.AI_BEDROCK_UNAVAILABLE: "Bedrockサービスが利用できません",

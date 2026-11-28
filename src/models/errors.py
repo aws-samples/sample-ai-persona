@@ -653,15 +653,15 @@ class ErrorCode(StrEnum):
         "discussion_model_unsupported",
         ErrorKind.VALIDATION,
     )
-    # An additional persona base model (non-Anthropic, via Bedrock Mantle) was
-    # selected but the operator has not enabled ENABLE_ADDITIONAL_PERSONA_MODELS.
+    # A GPT model was selected but the administrator has not turned the GPT
+    # models on in the settings screen (or this environment cannot offer them).
     # Needs action on the settings screen.
     DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED = (
         "discussion_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
     # The total size of documents (images included) exceeds the selected model's limit
-    # (Gemma4 = 3.5MB, etc.). CAPACITY, since changing the model or attaching less fixes it.
+    # (ModelSpec.max_request_bytes). CAPACITY, since changing the model or attaching less fixes it.
     DISCUSSION_MODEL_INPUT_TOO_LARGE = (
         "discussion_model_input_too_large",
         ErrorKind.CAPACITY,
@@ -774,15 +774,15 @@ class ErrorCode(StrEnum):
         "interview_model_unsupported",
         ErrorKind.VALIDATION,
     )
-    # An additional persona base model (non-Anthropic, via Bedrock Mantle) was
-    # selected but the operator has not enabled ENABLE_ADDITIONAL_PERSONA_MODELS.
+    # A GPT model was selected but the administrator has not turned the GPT
+    # models on in the settings screen (or this environment cannot offer them).
     # Needs action on the settings screen.
     INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED = (
         "interview_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
     # The total size of documents (images included) exceeds the selected model's limit
-    # (Gemma4 = 3.5MB, etc.). CAPACITY, since changing the model or attaching less fixes it.
+    # (ModelSpec.max_request_bytes). CAPACITY, since changing the model or attaching less fixes it.
     INTERVIEW_MODEL_INPUT_TOO_LARGE = (
         "interview_model_input_too_large",
         ErrorKind.CAPACITY,
@@ -795,8 +795,8 @@ class ErrorCode(StrEnum):
     # resolve to user-facing wording; they exist so no CodedError subclass in
     # this codebase is raised without a code.
     AGENT_SDK_UNAVAILABLE = ("agent_sdk_unavailable", ErrorKind.CONFIG)
-    # An additional persona base model was selected while
-    # ENABLE_ADDITIONAL_PERSONA_MODELS is off. The Manager converts it to
+    # A GPT model could not be set up for lack of configuration (the OpenAI SDK
+    # extra is not installed). The Manager converts it to
     # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED /
     # INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED.
     AGENT_MODEL_ADDITIONAL_MODELS_DISABLED = (

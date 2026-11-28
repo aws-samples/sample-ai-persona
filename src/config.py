@@ -88,7 +88,9 @@ class Config:
     MIN_ROUNDS: int = 1
     MAX_ROUNDS: int = 10
 
-    # Additional persona base models for discussions and interviews (GPT5.6, Gemma4)
+    # Whether this environment can offer the GPT models for discussions and interviews.
+    # CDK sets it (true only for the public Stage with the global scope); whether users
+    # may actually choose them is the administrator's switch on the settings screen.
     ENABLE_ADDITIONAL_PERSONA_MODELS: bool = False
 
     # AgentCore Memory settings
@@ -509,8 +511,8 @@ class Config:
         if scope is InferenceScope.JP and self.ENABLE_ADDITIONAL_PERSONA_MODELS:
             raise ValueError(
                 "INFERENCE_SCOPE=jp cannot be combined with "
-                "ENABLE_ADDITIONAL_PERSONA_MODELS=true (the additional models "
-                "call Bedrock Mantle in US regions)"
+                "ENABLE_ADDITIONAL_PERSONA_MODELS=true (the GPT models have no "
+                "jp inference profile)"
             )
         defaults = SCOPE_DEFAULTS[scope]
         self.BEDROCK_MODEL_ID = (

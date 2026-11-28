@@ -57,36 +57,37 @@ class TestDiscussionSetupPage:
         assert response.status_code == 200
         assert "議論" in response.text
 
-    @patch("web.routers.discussion.list_selectable_models")
-    def test_setup_page_passes_selectable_models_to_template(
-        self, mock_list_selectable_models, client, monkeypatch
-    ):
-        """Passes the result of list_selectable_models(ENABLE_ADDITIONAL_PERSONA_MODELS, INFERENCE_SCOPE) (#107)."""
+    def test_setup_page_lists_what_the_manager_offers(self, client):
+        """The model list comes from the Manager (scope and the administrator's GPT switch)."""
         from src.models.model_registry import SUPPORTED_MODELS
+
+        manager = Mock()
+        manager.selectable_models.return_value = [
+            SUPPORTED_MODELS["global.anthropic.claude-haiku-5-5"],
+            SUPPORTED_MODELS["global.openai.gpt-6-luna"],
+        ]
+        with patch(
+            "web.routers.discussion.get_agent_discussion_manager",
+            return_value=manager,
+        ):
+            html = client.get("/discussion/setup").text
+
+        manager.selectable_models.assert_called_once_with()
+        assert 'value="global.openai.gpt-6-luna"' in html
+        assert "GPT-6 Luna" in html
+
+    def test_setup_page_hides_gpt_while_the_switch_is_off(self, aw, client):
+        html = client.get("/discussion/setup").text
+        assert "global.openai.gpt-6.1-terra" not in html
+
+    def test_setup_page_shows_gpt_when_the_switch_is_on(self, aw, client):
         from web.routers import discussion
 
-        monkeypatch.setattr(discussion.config, "INFERENCE_SCOPE", "jp")
-        monkeypatch.setattr(
-            discussion.config, "ENABLE_ADDITIONAL_PERSONA_MODELS", False
-        )
-        mock_list_selectable_models.return_value = [
-            SUPPORTED_MODELS["jp.anthropic.claude-haiku-5-5"]
-        ]
-
-        response = client.get("/discussion/setup")
-
-        assert response.status_code == 200
-        mock_list_selectable_models.assert_called_once_with(False, "jp")
-
-    @patch("web.routers.discussion.config")
-    def test_setup_page_uses_enable_additional_persona_models_config(
-        self, mock_config, client
-    ):
-        mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = True
-        mock_config.INFERENCE_SCOPE = "global"
-        mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
-        html = client.get("/discussion/setup").text
-        assert 'value="google.gemma-4-31b"' in html
+        aw.model_policy.gpt_allowed.return_value = True
+        with patch.object(discussion.config, "INFERENCE_SCOPE", "global"):
+            html = client.get("/discussion/setup").text
+        assert 'value="global.openai.gpt-6.1-terra"' in html
+        assert 'value="global.openai.gpt-6-luna"' in html
 
 
 class TestDiscussionSetupModelsByScope:
@@ -112,9 +113,6 @@ class TestDiscussionSetupModelsByScope:
         def apply(value: str, agent_model_id: str) -> None:
             monkeypatch.setattr(discussion.config, "INFERENCE_SCOPE", value)
             monkeypatch.setattr(discussion.config, "AGENT_MODEL_ID", agent_model_id)
-            monkeypatch.setattr(
-                discussion.config, "ENABLE_ADDITIONAL_PERSONA_MODELS", False
-            )
 
         return apply
 
@@ -453,7 +451,7 @@ class TestDetail:
             participant_names={"p1": "佐藤", "p2": "鈴木"},
             agent_config={
                 "rounds": 3,
-                "persona_models": {"p1": "openai.gpt-5.6-terra"},
+                "persona_models": {"p1": "global.openai.gpt-6.1-terra"},
                 "facilitator_model": "global.anthropic.claude-sonnet-5",
             },
         )
@@ -461,7 +459,7 @@ class TestDetail:
 
         html = client.get(f"/discussion/{saved.id}", headers=PAGE).text
 
-        assert "GPT-5.6 Terra" in html
+        assert "GPT-6.1 Terra" in html
         assert "Claude Sonnet 5" in html
 
     def test_document_urls_come_through_file_attachments(self, aw, client):
@@ -802,9 +800,10 @@ class TestStart:
         from src.config import config
 
         run = Mock(wraps=aw.agent_discussions.run_agent_discussion_full)
+        aw.model_policy.gpt_allowed.return_value = True
         with (
             patch.object(aw.agent_discussions, "run_agent_discussion_full", run),
-            patch.object(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", True),
+            patch.object(config, "INFERENCE_SCOPE", "global"),
         ):
             response = _start(
                 client,
@@ -813,7 +812,7 @@ class TestStart:
                 mode="agent",
                 rounds=1,
                 **{
-                    "persona_models[p1]": "openai.gpt-5.6-terra",
+                    "persona_models[p1]": "global.openai.gpt-6.1-terra",
                     "facilitator_model": "global.anthropic.claude-sonnet-5",
                 },
             )
@@ -821,7 +820,9 @@ class TestStart:
         principal, personas, topic = run.call_args.args
         assert principal.sub == ME.sub
         assert [p.id for p in personas] == ["p1", "p2"]
-        assert run.call_args.kwargs["persona_models"] == {"p1": "openai.gpt-5.6-terra"}
+        assert run.call_args.kwargs["persona_models"] == {
+            "p1": "global.openai.gpt-6.1-terra"
+        }
         assert (
             run.call_args.kwargs["facilitator_model"]
             == "global.anthropic.claude-sonnet-5"
@@ -892,14 +893,16 @@ class TestStream:
                     mode="agent",
                     rounds="2",
                     enable_memory="true",
-                    persona_models_json=json.dumps({"p1": "openai.gpt-5.6-terra"}),
+                    persona_models_json=json.dumps(
+                        {"p1": "global.openai.gpt-6.1-terra"}
+                    ),
                     facilitator_model="global.anthropic.claude-sonnet-5",
                 ),
                 headers=FETCH,
             )
         assert response.status_code == 200
         kwargs = run.call_args.kwargs
-        assert kwargs["persona_models"] == {"p1": "openai.gpt-5.6-terra"}
+        assert kwargs["persona_models"] == {"p1": "global.openai.gpt-6.1-terra"}
         assert kwargs["facilitator_model"] == "global.anthropic.claude-sonnet-5"
         assert kwargs["rounds"] == 2
         assert kwargs["enable_memory"] is True

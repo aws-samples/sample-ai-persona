@@ -130,11 +130,10 @@ const PUBLIC_SUPPRESSIONS: Suppression[] = [
 /** Default dev values (enableWaf: true): a WebACL exists, so CFR2 is not reported. */
 const DEFAULT_SUPPRESSIONS: Suppression[] = PUBLIC_SUPPRESSIONS;
 
-/** Extra persona models enabled and WAF disabled: with no WebACL CFR2 is suppressed too, and Mantle projects increase. */
-const MANTLE_NO_WAF_SUPPRESSIONS: Suppression[] = [
+/** WAF disabled: with no WebACL CFR2 is suppressed too. */
+const NO_WAF_SUPPRESSIONS: Suppression[] = [
   ...PUBLIC_SUPPRESSIONS,
   ...on(`${PUBLIC}/App/CloudFront/Distribution/Resource`, 'CFR2'),
-  ...on(taskPolicy(PUBLIC), `IAM5[Resource::arn:aws:bedrock-mantle:*:${ACCOUNT}:project/*]`),
 ];
 
 /**
@@ -170,10 +169,10 @@ const PUBLIC_STACKS = [`${PUBLIC}-App`, `${PUBLIC}-Data`, `${PUBLIC}-Edge`];
 const VARIANTS: Variant[] = [
   { name: '既定の dev の値', build: () => build({}), stackNames: PUBLIC_STACKS, expected: DEFAULT_SUPPRESSIONS },
   {
-    name: 'enableAdditionalPersonaModels: true・enableWaf: false',
-    build: () => build({ enableAdditionalPersonaModels: true, enableWaf: false }),
+    name: 'enableWaf: false',
+    build: () => build({ enableWaf: false }),
     stackNames: PUBLIC_STACKS,
-    expected: MANTLE_NO_WAF_SUPPRESSIONS,
+    expected: NO_WAF_SUPPRESSIONS,
   },
   {
     name: '閉域の Stage（検証用 EC2 あり）',

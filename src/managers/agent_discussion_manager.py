@@ -38,7 +38,9 @@ from ..models.authz import (
 )
 from ..models.discussion import Discussion, DocumentRef
 from ..models.errors import CodedError, ErrorCode, ParticipantNotFoundError
+from ..config import config
 from ..models.message import Message
+from ..models.model_registry import ModelSpec, list_selectable_models
 from ..models.persona import Persona
 from ..models.insight_category import InsightCategory
 from ..prompts.discussion_interview_prompts import build_persona_system_prompt
@@ -57,6 +59,7 @@ from .components.discussion_records import DiscussionRecords
 from .components.file_attachments import FileAttachments
 from .components.participant_reader import ParticipantReader
 from .components.persona_agent_integration import PersonaAgentIntegration
+from .components.persona_model_policy import PersonaModelPolicy
 from .components.resource_lookup import ResourceLookup
 from .components.sharing_runtime import (
     AccessParts,
@@ -124,6 +127,7 @@ class AgentDiscussionManager:
         participants: Optional[ParticipantReader] = None,
         resource_lookup: Optional[ResourceLookup] = None,
         ai_service: Any = None,
+        persona_model_policy: Optional[PersonaModelPolicy] = None,
     ):
         """
         Initialize agent discussion manager.
@@ -140,6 +144,8 @@ class AgentDiscussionManager:
             participants: The per-task ``ParticipantReader``
             resource_lookup: Usage scopes of organization assets
             ai_service: Extracts insights (the singleton when omitted)
+            persona_model_policy: Whether the GPT models may be chosen (built on
+                the settings store singleton on first use when omitted)
         """
         self.logger = logging.getLogger(__name__)
         self.agent_service = agent_service or service_factory.get_agent_service()
@@ -161,6 +167,21 @@ class AgentDiscussionManager:
         self._records = discussion_records
         self._reader = participants
         self._ai_service = ai_service
+        self._model_policy = persona_model_policy
+
+    @property
+    def _persona_model_policy(self) -> PersonaModelPolicy:
+        if self._model_policy is None:
+            self._model_policy = PersonaModelPolicy(
+                service_factory.get_app_settings_store()
+            )
+        return self._model_policy
+
+    def selectable_models(self) -> List[ModelSpec]:
+        """The models the setup screen offers (GPT only when the administrator allows it)."""
+        return list_selectable_models(
+            self._persona_model_policy.gpt_allowed(), config.INFERENCE_SCOPE
+        )
 
     @property
     def _file_attachments(self) -> FileAttachments:
@@ -269,7 +290,7 @@ class AgentDiscussionManager:
                 self.logger.info(f"Created persona agent: {persona.name}")
 
             except AgentConfigurationError as e:
-                # Configuration shortfalls such as disabled additional persona base models are not
+                # Configuration shortfalls such as a missing OpenAI SDK extra for the GPT models are not
                 # swallowed as an individual persona failure; they are reported immediately as
                 # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED (CONFIG).
                 self.logger.error(
@@ -367,6 +388,7 @@ class AgentDiscussionManager:
             AgentDiscussionManagerError,
             ErrorCode.DISCUSSION_MODEL_UNSUPPORTED,
             ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=self._persona_model_policy.gpt_allowed,
         )
 
     # ==========================================================================
@@ -626,7 +648,7 @@ class AgentDiscussionManager:
             metadata = load_documents_metadata(document_ids, read_file)
 
             if metadata:
-                # Apply the attachment size validation to the environment default model too (Mantle-family such as Gemma4)
+                # Apply the attachment size validation to the environment default model too
                 effective_persona_models = resolve_effective_persona_models(
                     (agent.get_persona_id() for agent in persona_agents),
                     persona_models,

@@ -746,10 +746,10 @@ describe('推論の範囲 jp（閉域はコンテキスト closedInferenceScope�
     expect(environmentOf(synthPublic().templates.App)).not.toHaveProperty('INFERENCE_SCOPE');
   });
 
-  test('jp で追加のモデルを有効にした公開の Stage は synth で止まる（BR1.4）', () => {
-    expect(() => synthPublic({ enableAdditionalPersonaModels: true }, { inferenceScope: 'jp' })).toThrow(
-      /inferenceScope=jp.*enableAdditionalPersonaModels/,
-    );
+  test('公開の jp は GPT モデルを提供しない（国内の推論プロファイルがない）', () => {
+    const publicJp = synthPublic({}, { inferenceScope: 'jp' });
+    expect(environmentOf(publicJp.templates.App).ENABLE_ADDITIONAL_PERSONA_MODELS).toBe('false');
+    expect(environmentOf(synthPublic().templates.App).ENABLE_ADDITIONAL_PERSONA_MODELS).toBe('true');
   });
 
   test('不正な範囲は synth で止まる（BR1.2）', () => {
@@ -758,11 +758,10 @@ describe('推論の範囲 jp（閉域はコンテキスト closedInferenceScope�
 });
 
 describe('CLI で渡した範囲は、対象の Stage だけに効く（閉域対応 U5 BR1.1・BR1.9）', () => {
-  test('公開は global で追加のモデルを有効、閉域は jp: 両方を組み立てても synth が通る', () => {
-    const { app, publicStage, closedStage } = synthBoth(
-      { enableAdditionalPersonaModels: true },
-      { closedInferenceScope: 'jp' },
-    );
+  test('公開は global（GPT モデルを提供）、閉域は jp: 両方を組み立てても synth が通る', () => {
+    const { app, publicStage, closedStage } = synthBoth({}, { closedInferenceScope: 'jp' });
+    expect(environmentOf(publicStage.templates.App).ENABLE_ADDITIONAL_PERSONA_MODELS).toBe('true');
+    expect(environmentOf(closedStage.templates.App).ENABLE_ADDITIONAL_PERSONA_MODELS).toBe('false');
     expect(environmentOf(publicStage.templates.App)).not.toHaveProperty('INFERENCE_SCOPE');
     expect(environmentOf(closedStage.templates.App).INFERENCE_SCOPE).toBe('jp');
     expect(() => app.synth()).not.toThrow();

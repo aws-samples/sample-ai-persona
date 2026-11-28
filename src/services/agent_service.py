@@ -42,6 +42,7 @@ from ..models.analysis import wrap_untrusted_data
 from ..models.errors import CodedError, ErrorCode
 from ..models.persona import Persona
 from ..models.message import Message
+from ..models.model_registry import ModelProvider
 
 
 # Structured output for column inference. Bedrock's JSON Schema output (Strands native) cannot
@@ -258,8 +259,8 @@ class AgentInitializationError(AgentServiceError):
 
 
 class AgentConfigurationError(AgentServiceError):
-    """Error that needs an operator configuration change (e.g. a persona base model is
-    selected while ENABLE_ADDITIONAL_PERSONA_MODELS is disabled).
+    """Error that needs an operator configuration change (e.g. the OpenAI SDK extra needed
+    for the GPT models is not installed).
 
     The except clauses of create_persona_agent/create_facilitator_agent pass a CodedError of this
     type through instead of rolling it into AGENT_INITIALIZATION_FAILED (see error-catalog.md,
@@ -323,8 +324,8 @@ def _restore_history(agent: Any, snapshot: Optional[List[Any]]) -> None:
 def _is_input_rejected(error: BaseException) -> bool:
     """Whether the model refused the request itself (sending it again fails again).
 
-    Bedrock answers with a ``ValidationException`` and the Mantle (OpenAI
-    compatible) endpoint with HTTP 400. Only the explicit cause chain
+    Bedrock answers with a ``ValidationException`` and the OpenAI-compatible
+    Responses API with HTTP 400. Only the explicit cause chain
     (``__cause__``) is followed, so an error that was merely being handled when
     another one was raised does not count. A context window overflow is not a
     rejection of the input even though Bedrock reports it as a
@@ -478,30 +479,6 @@ def _extract_text_from_agent_result(result: Any, agent: Any = None) -> str:
         return str(result)
 
 
-def _documents_with_mantle_filenames(
-    blocks: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """Append the format extension to document names for Mantle-routed models.
-
-    Bedrock Mantle infers the file type from the filename extension, but Strands'
-    OpenAIResponsesModel message-content path sends ``document["name"]`` verbatim
-    without appending the extension, so Mantle rejects it as "Unsupported file
-    type". The Converse (BedrockModel) path forbids dots in the document name, so
-    the canonical block keeps the name extension-less; the extension is appended
-    only here, at the Mantle boundary. Image/text blocks are returned unchanged.
-    """
-    adapted: List[Dict[str, Any]] = []
-    for block in blocks:
-        doc = block.get("document")
-        if doc and doc.get("format"):
-            name = doc.get("name", "document")
-            suffix = f".{doc['format']}"
-            if not name.endswith(suffix):
-                block = {**block, "document": {**doc, "name": f"{name}{suffix}"}}
-        adapted.append(block)
-    return adapted
-
-
 class PersonaAgent:
     """
     An AI agent that represents an individual persona
@@ -512,7 +489,6 @@ class PersonaAgent:
         persona: Persona,
         system_prompt: str,
         agent: Any,
-        requires_mantle: bool = False,
     ):
         """
         Initialize persona agent
@@ -521,13 +497,10 @@ class PersonaAgent:
             persona: Persona object
             system_prompt: System prompt
             agent: Strands Agent instance
-            requires_mantle: Whether the model goes through Bedrock Mantle (OpenAIResponsesModel).
-                If True, document attachments get a filename extension added before sending.
         """
         self.persona = persona
         self.system_prompt = system_prompt
         self.agent = agent
-        self.requires_mantle = requires_mantle
         self.logger = logging.getLogger(__name__)
         self._document_contents: List[Dict[str, Any]] = []
 
@@ -684,9 +657,7 @@ class PersonaAgent:
             return prompt, []
         taken = self._document_contents
         self._document_contents = []
-        documents = (
-            _documents_with_mantle_filenames(taken) if self.requires_mantle else taken
-        )
+        documents = taken
         # Images go before the text (Claude reads them more accurately that way);
         # other documents stay after it
         images = [d for d in documents if "image" in d]
@@ -953,16 +924,18 @@ class AgentService:
     def _create_openai_responses_model_instance(
         self, model_id: str, region: str
     ) -> Any:
-        """Create an OpenAIResponsesModel (Bedrock Mantle) instance for the given model_id/region.
+        """Create an OpenAIResponsesModel on bedrock-runtime for the given model_id/region.
 
-        base_url, the short-lived Bearer token and path (/openai/v1 or /v1) are resolved per request by
-        bedrock_mantle_config, so they are not built here (avoids expired tokens and wrong model routing).
+        bedrock_mantle_config with ``endpoint="bedrock-runtime"`` resolves base_url
+        (``/openai/v1`` on bedrock-runtime) and mints a short-lived Bearer token from the
+        task's AWS credentials per request, so neither is built here (avoids expired tokens).
+        The model ID must be a cross-region inference profile (``global.openai.*``).
         """
         from strands.models.openai_responses import OpenAIResponsesModel
 
         return OpenAIResponsesModel(
             model_id=model_id,
-            bedrock_mantle_config={"region": region},
+            bedrock_mantle_config={"endpoint": "bedrock-runtime", "region": region},
             params={"max_output_tokens": config.AGENT_MAX_TOKENS},
         )
 
@@ -984,8 +957,9 @@ class AgentService:
         """
         Create a model instance (provider-dispatch factory)
 
-        Creates a BedrockModel (Converse/SigV4) or an OpenAIResponsesModel (Bedrock Mantle)
-        depending on the ModelSpec.provider in model_registry.
+        Creates a BedrockModel (Converse/SigV4) or an OpenAIResponsesModel (Responses API on
+        bedrock-runtime) depending on the ModelSpec.provider in model_registry. Whether the
+        user may pick a GPT model is decided by the Manager layer, not here.
 
         Args:
             model_id: Selected model ID. If None, the default model (existing behavior).
@@ -994,37 +968,25 @@ class AgentService:
             BedrockModel or OpenAIResponsesModel instance
 
         Raises:
-            AgentConfigurationError: A persona base model was selected while ENABLE_ADDITIONAL_PERSONA_MODELS
-                is disabled, or settings are missing (e.g. dependency not installed)
+            AgentConfigurationError: Settings are missing (e.g. the OpenAI extra is not installed)
                 (kind=CONFIG; passed through instead of being rolled into AGENT_INITIALIZATION_FAILED so the user is guided to settings)
             AgentInitializationError: Model creation error
         """
-        from ..models.model_registry import (
-            ModelProvider,
-            resolve_call_region,
-        )
-
         spec = self._resolve_effective_spec(model_id)
         if model_id and spec.model_id != model_id:
             self.logger.info(
                 f"Model id resolved for inference scope {config.INFERENCE_SCOPE}: "
                 f"{model_id} -> {spec.model_id}"
             )
-        region = resolve_call_region(spec, config.AWS_REGION)
+        region = config.AWS_REGION
 
         if spec.provider == ModelProvider.OPENAI_RESPONSES:
-            if spec.requires_mantle and not config.ENABLE_ADDITIONAL_PERSONA_MODELS:
-                raise AgentConfigurationError(
-                    f"Model {spec.model_id!r} requires Mantle but "
-                    "ENABLE_ADDITIONAL_PERSONA_MODELS is disabled",
-                    code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED,
-                )
             try:
                 model = self._create_openai_responses_model_instance(
                     spec.model_id, region
                 )
                 self.logger.info(
-                    f"OpenAIResponses (Mantle) model created: {spec.model_id} (region={region})"
+                    f"OpenAIResponses (bedrock-runtime) model created: {spec.model_id} (region={region})"
                 )
                 return model
             except ImportError as e:
@@ -1131,7 +1093,7 @@ class AgentService:
             PersonaAgent: The created persona agent
 
         Raises:
-            AgentConfigurationError: Required settings are missing for a Mantle model (kind=CONFIG)
+            AgentConfigurationError: Required settings are missing for a GPT model (kind=CONFIG)
             AgentInitializationError: Agent creation error
         """
         try:
@@ -1144,7 +1106,6 @@ class AgentService:
 
             # Create the model (provider dispatch)
             model = self._create_model(model_id)
-            requires_mantle = self._resolve_effective_spec(model_id).requires_mantle
 
             # Prepare the session manager (when memory is enabled)
             session_manager = None
@@ -1220,9 +1181,7 @@ class AgentService:
                 agent.messages = cast(Any, [dict(m) for m in initial_messages])
 
             # Create the PersonaAgent
-            persona_agent = PersonaAgent(
-                persona, system_prompt, agent, requires_mantle=requires_mantle
-            )
+            persona_agent = PersonaAgent(persona, system_prompt, agent)
 
             memory_status = "disabled"
             if session_manager:
@@ -1234,7 +1193,7 @@ class AgentService:
             return persona_agent
 
         except CodedError:
-            # Coded exceptions raised by _create_model (e.g. CONFIG when Mantle is disabled)
+            # Coded exceptions raised by _create_model (e.g. CONFIG when the OpenAI extra is missing)
             # pass through instead of being rolled into AGENT_INITIALIZATION_FAILED
             raise
         except Exception as e:
@@ -1260,7 +1219,7 @@ class AgentService:
             model_id: Model ID to use (default model if None; backward compatible)
 
         Raises:
-            AgentConfigurationError: Required settings are missing for a Mantle model (kind=CONFIG)
+            AgentConfigurationError: Required settings are missing for a GPT model (kind=CONFIG)
             AgentInitializationError: Agent creation error
         """
         try:
@@ -1281,7 +1240,7 @@ class AgentService:
             return facilitator_agent
 
         except CodedError:
-            # Coded exceptions raised by _create_model (e.g. CONFIG when Mantle is disabled)
+            # Coded exceptions raised by _create_model (e.g. CONFIG when the OpenAI extra is missing)
             # pass through instead of being rolled into AGENT_INITIALIZATION_FAILED
             raise
         except Exception as e:

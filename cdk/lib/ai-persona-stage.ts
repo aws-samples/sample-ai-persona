@@ -61,8 +61,7 @@ export class AIPersonaStage extends Stage {
       region,
       closed: parameter.closed,
       enableMcpGateway: this.mcpGatewayEnabled(parameter),
-      // The closed profile rejects these two; the public one ignores them
-      enableAdditionalPersonaModels: parameter.enableAdditionalPersonaModels,
+      // The closed profile rejects it; the public one ignores it
       dataAgentRuntimeArn: parameter.dataAgentRuntimeArn,
       // The Stage context (deploy.sh --inference-scope) takes precedence over parameters.ts for the inference scope
       inferenceScope: this.resolveInferenceScope(props, parameter),
