@@ -10,7 +10,7 @@
 
 - [AWS CDK を利用したデプロイ手順](./cdk/README.md)
 - [閉域構成でのデプロイ手順](./docs/closed_network.md)
-- （準備中）[AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)
+- [AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)（準備中）
 
 ### バージョン更新
 

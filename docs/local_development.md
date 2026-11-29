@@ -24,7 +24,7 @@ cp .env.example .env
 # .env を編集してAWSリソース名等を設定
 # AUTH_MODE=local は必須（未設定だと起動しない）
 
-# 4. Tailwind CSSビルド
+# 4. Tailwind CSSビルド（Tailwind のクラスを足したときだけ。下の注記を参照）
 ./scripts/build-css.sh --minify
 
 # 5. アプリケーション起動
@@ -32,6 +32,8 @@ uv run python run_htmx.py
 ```
 
 ブラウザで http://localhost:8000 にアクセス
+
+> **Tailwind CSS のビルド:** ビルド済みの `web/static/css/tailwind.css` はリポジトリに入っているため、テンプレートに Tailwind のクラスを足したときだけビルドが要ります。`build-css.sh` はリポジトリ直下の `tailwindcss`（スタンドアロン版の実行ファイル。`.gitignore` で除外）を使います。ないと `Error: tailwindcss binary not found` で止まるので、[Tailwind CSS のリリース](https://github.com/tailwindlabs/tailwindcss/releases) から v3 系（設定は `tailwind.config.js`）の手元の OS 用のファイルを取得し、`tailwindcss` という名前でリポジトリ直下に置いて実行権限を付けます（例: `chmod +x tailwindcss`）。ビルドした CSS はコミットします。
 
 > **ログイン:** `AUTH_MODE=local` では、画面を開くと開発用の利用者（既定はロール `member`）で自動的にログインします。名前・ロール・グループは `.env` の `LOCAL_DEV_USER_*` で変えられます（`.env.example` 参照）。
 >
@@ -54,6 +56,7 @@ uv run pytest -m unit                  # 単体テスト（マーカー指定）
 uv run pytest -m integration           # 統合テスト（マーカー指定）
 uv run pytest -m api                   # APIテスト（マーカー指定）
 uv run pytest -m ui                    # 画面の部品のテスト（Playwright + axe-core）
+uv run pytest -m infra                 # デプロイのスクリプト・起動設定のテスト（tests/infra/）
 uv run pytest --cov=src --cov-report=html  # カバレッジ付き
 ```
 
@@ -83,12 +86,17 @@ ai-persona-system/
 ├── run_htmx.py             # 起動スクリプト
 ├── web/                    # フロントエンド
 │   ├── main.py            # FastAPIアプリケーション
-│   ├── routers/           # APIルーター（persona, discussion, interview, survey, settings, api）
+│   ├── routers/           # APIルーター（persona, persona_advanced, discussion, interview, survey, settings, sharing, auth, api）
 │   ├── templates/         # Jinja2テンプレート
 │   └── static/            # 静的ファイル（CSS/JS）
 ├── src/
 │   ├── managers/          # ビジネスロジック層
+│   │   ├── advanced_generation/  # 高度な生成（ベータ）のワークフロー
+│   │   ├── components/   # 複数Managerが共有するビジネスワークフローの部品（権限・共有・モデル選択等）
 │   │   ├── shared/       # 複数Managerが共有するユーティリティ（file_utils, document_loader等）
+│   │   ├── auth_manager.py              # ログイン・セッション
+│   │   ├── sharing_manager.py           # グループへの共有
+│   │   ├── source_upload_manager.py     # 高度な生成の元ファイルのアップロード
 │   │   ├── persona_manager.py           # ペルソナCRUD・検索
 │   │   ├── persona_generation_manager.py # ペルソナ生成ワークフロー
 │   │   ├── persona_memory_manager.py    # 長期記憶（AgentCore Memory）管理
@@ -107,6 +115,11 @@ ai-persona-system/
 │   │   ├── ai_service.py              # Bedrock Converse/Invoke API
 │   │   ├── agent_service.py           # Strands Agent SDK操作
 │   │   ├── stores/                    # DynamoDB のテーブルごとの読み書き（persona_store.py など）
+│   │   ├── cognito/                   # Cognito のログイン（OIDC・閉域のログイン）
+│   │   ├── memory/                    # AgentCore Memory（長期記憶）
+│   │   ├── dataset_analysis/          # データセット分析ツール（analyze_dataset）
+│   │   ├── knowledge_base/            # ナレッジベースのツール
+│   │   ├── sandbox_service.py         # 分析の実行環境（AgentCore Code Interpreter）
 │   │   ├── s3_service.py              # S3操作
 │   │   ├── survey_batch_service.py    # DuckDB/Parquet（ペルソナの抽出・CSV）
 │   │   ├── survey_runner_service.py   # Step Functions の実行と survey-runs/ の読み書き
@@ -116,7 +129,7 @@ ai-persona-system/
 │   ├── models/            # データモデル（イミュータブル、標準ライブラリのみ依存）
 │   └── config.py          # 設定管理
 ├── cdk/                   # AWS CDKインフラストラクチャコード
-├── tests/                 # テストコード（unit, integration, api）
+├── tests/                 # テストコード（unit, integration, api, ui, infra, e2e）
 ├── docs/                  # ドキュメント
 ├── scripts/               # ユーティリティスクリプト
 └── sample_data/           # サンプルデータセット

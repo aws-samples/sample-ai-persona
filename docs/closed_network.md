@@ -99,7 +99,7 @@ echo "$CERT_ARN"
 
 4. アプリのペルソナデータ画面で「配置済み」とデータサイズが出ることを確かめる
 
-置き場所を変えたいときは、`persona-dataset/nemotron/` の下のキー（例: `persona-dataset/nemotron/nemotron-v2.parquet`）に置き、`--nemotron-dataset-key <キー>` を付けてデプロイし直します。`candidates/`・`persona-dataset/custom/`・`persona-dataset/temp/` の下は使えません。
+置き場所を変えたいときは、`persona-dataset/nemotron/` の下のキー（例: `persona-dataset/nemotron/nemotron-v2.parquet`）に置き、`--nemotron-dataset-key <キー>` を付けてデプロイし直します。`persona-dataset/custom/`・`persona-dataset/temp/` の下はほかのファイルの置き場所のため、指定するとデプロイが止まります。`candidates/` の下も、置いたものが 1 日で消えるため使わないでください。
 
 ## デプロイ
 

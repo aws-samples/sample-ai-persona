@@ -211,7 +211,7 @@ JOB=$(curl -s -X POST "${GATEWAY_URL}/api/discussions" \
     "persona_ids": ["persona-id-1", "persona-id-2"],
     "topic": "新商品のターゲット層について",
     "mode": "agent",
-    "rounds": 3
+    "rounds": 5
   }')
 
 JOB_ID=$(echo $JOB | jq -r '.job_id')
@@ -221,7 +221,7 @@ curl -s "${GATEWAY_URL}/api/jobs/${JOB_ID}" \
   -H "Authorization: Bearer ${TOKEN}"
 ```
 
-`mode` は `classic`（高速、1-3分）または `agent`（深い議論、5-15分）を指定できます。`rounds`（1-10、デフォルト3）で agent モードの議論ラウンド数を制御できます。
+`mode` は `classic`（高速、1-3分）または `agent`（深い議論、5-15分）を指定できます（省略時は `classic`）。`rounds`（1-10、デフォルト5）で agent モードの議論ラウンド数を制御できます。
 
 ### インタビュー（同期）
 
