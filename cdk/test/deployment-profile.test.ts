@@ -21,7 +21,7 @@ const JP_DEFAULTS = {
   agentModelId: 'jp.anthropic.claude-haiku-5-5',
   surveyModelId: 'jp.anthropic.claude-haiku-5-5',
 };
-const MANTLE_MODEL_IDS = ['openai.gpt-5.6-terra', 'openai.gpt-5.6-luna', 'google.gemma-4-31b'];
+const GPT_MODEL_IDS = ['global.openai.gpt-6.1-terra', 'global.openai.gpt-6-luna'];
 
 /**
  * Unit tests for DeploymentProfile.
@@ -60,6 +60,8 @@ describe('resolveDeploymentProfile: モードの解決（BR1.3、BR1.5）', () =
       inferenceScope: 'global',
       modelIds: GLOBAL_DEFAULTS,
       explicitModelIds: {},
+      // The public global Stage offers the GPT models
+      additionalPersonaModelsOffered: true,
     });
   });
 
@@ -286,15 +288,9 @@ describe('resolveDeploymentProfile: 閉域で使えない機能（U3 BR5.1〜BR5
     expect(() => resolveClosed({ nemotronDatasetKey: key })).toThrow(/closedNemotronDatasetKey/);
   });
 
-  test('閉域で enableAdditionalPersonaModels=true は止める（BR5.4）', () => {
-    expect(() =>
-      resolveDeploymentProfile({
-        deploymentMode: 'closed',
-        region: REGION,
-        closed: closed(),
-        enableAdditionalPersonaModels: true,
-      }),
-    ).toThrow(/enableAdditionalPersonaModels/);
+  test('閉域は GPT モデルを提供しない（global でも）', () => {
+    expect(resolveClosed().additionalPersonaModelsOffered).toBe(false);
+    expect(resolveClosedWith({ inferenceScope: 'global' }).additionalPersonaModelsOffered).toBe(false);
   });
 
   test('閉域で dataAgentRuntimeArn を渡したら止める（BR5.5）', () => {
@@ -312,7 +308,6 @@ describe('resolveDeploymentProfile: 閉域で使えない機能（U3 BR5.1〜BR5
     const profile = resolveDeploymentProfile({
       deploymentMode: 'public',
       region: REGION,
-      enableAdditionalPersonaModels: true,
       dataAgentRuntimeArn: 'arn:aws:bedrock-agentcore:ap-northeast-1:123456789012:runtime/x',
     });
     expect(profile).not.toHaveProperty('closedFeatureEnvironment');
@@ -367,29 +362,26 @@ describe('resolveDeploymentProfile: 推論の範囲の決定と検査（閉域�
     expect(resolvePublic({ region: 'us-east-1' }).inferenceScope).toBe('global');
   });
 
-  test('公開の jp と enableAdditionalPersonaModels=true はエラー（BR1.4、Mantle の米国のリージョン）', () => {
-    expect(() => resolvePublic({ inferenceScope: 'jp', enableAdditionalPersonaModels: true })).toThrow(
-      /inferenceScope=jp.*enableAdditionalPersonaModels.*Mantle/,
-    );
+  test('公開の global だけが GPT モデルを提供する（jp には国内の推論プロファイルがない）', () => {
+    expect(resolvePublic().additionalPersonaModelsOffered).toBe(true);
+    expect(resolvePublic({ agentModelId: 'global.anthropic.claude-sonnet-5' }).additionalPersonaModelsOffered).toBe(true);
+    expect(resolvePublic({ inferenceScope: 'jp' }).additionalPersonaModelsOffered).toBe(false);
   });
 
-  test('閉域の jp と enableAdditionalPersonaModels=true は U3 の文言で止まる', () => {
-    expect(() => resolveClosedWith({ inferenceScope: 'jp', enableAdditionalPersonaModels: true })).toThrow(
-      /閉域構成では enableAdditionalPersonaModels を使えない/,
-    );
-  });
-
-  test.each(MANTLE_MODEL_IDS)('jp で追加のモデルの ID %p を明示したらエラー（公開・閉域）', (id) => {
+  test.each(GPT_MODEL_IDS)('jp で GPT モデルの ID %p を明示したらエラー（公開・閉域）', (id) => {
+    const escaped = id.replace(/\./g, '\\.');
     expect(() => resolvePublic({ inferenceScope: 'jp', agentModelId: id })).toThrow(
-      new RegExp(`agentModelId.*"${id}".*Mantle`),
+      new RegExp(`agentModelId.*"${escaped}".*国内の推論プロファイル`),
     );
     expect(() => resolveClosedWith({ inferenceScope: 'jp', bedrockModelId: id })).toThrow(
-      new RegExp(`bedrockModelId.*"${id}".*Mantle`),
+      new RegExp(`bedrockModelId.*"${escaped}".*国内の推論プロファイル`),
     );
   });
 
-  test('global なら追加のモデルの ID の明示も通す（今のまま）', () => {
-    expect(resolvePublic({ agentModelId: 'google.gemma-4-31b' }).modelIds.agentModelId).toBe('google.gemma-4-31b');
+  test('global なら GPT モデルの ID の明示も通す', () => {
+    expect(resolvePublic({ agentModelId: 'global.openai.gpt-6-luna' }).modelIds.agentModelId).toBe(
+      'global.openai.gpt-6-luna',
+    );
   });
 });
 
@@ -402,8 +394,8 @@ describe('resolveDeploymentProfile: モデル ID（閉域対応 U5 BR1.5〜BR1.7
     expect(SCOPE_DEFAULTS).toEqual({ global: GLOBAL_DEFAULTS, jp: JP_DEFAULTS });
   });
 
-  test('追加のモデルの ID は ModelRegistry の requires_mantle と同じ 3 つ', () => {
-    expect([...ADDITIONAL_MODEL_IDS].sort()).toEqual([...MANTLE_MODEL_IDS].sort());
+  test('GPT モデルの ID は ModelRegistry の requires_admin_opt_in と同じ 2 つ', () => {
+    expect([...ADDITIONAL_MODEL_IDS].sort()).toEqual([...GPT_MODEL_IDS].sort());
   });
 
   test('省略した値は範囲の既定（公開・閉域）', () => {

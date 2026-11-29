@@ -33,6 +33,8 @@ os.environ.pop("ENABLE_ADVANCED_GENERATION", None)
 os.environ.pop("SOURCE_FILES_TABLE_NAME", None)
 os.environ.pop("ADVANCED_GENERATIONS_TABLE_NAME", None)
 os.environ.pop("APP_SETTINGS_TABLE_NAME", None)
+# CI does not offer the GPT models; a shell value would show the GPT switch and models.
+os.environ.pop("ENABLE_ADDITIONAL_PERSONA_MODELS", None)
 
 # Add the project root to the path
 sys.path.insert(0, str(Path(__file__).parent.parent))

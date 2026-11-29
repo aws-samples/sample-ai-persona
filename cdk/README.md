@@ -75,7 +75,6 @@ flowchart TB
 |---|---|---|
 | `appDesiredCount` | 1 | タスクの台数（1〜10） |
 | `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限。ログイン画面への短時間の大量アクセスも止める。費用を抑えるなら `false` にする（月 $8 ほど減る） |
-| `enableAdditionalPersonaModels` | `false` | 追加ペルソナベースモデル（Bedrock Mantle 経由） |
 | `enableDatasetAnalysis` | `true` | データセット構造化分析ツール |
 | `enableAdvancedGeneration` | `true` | ペルソナ生成の「高度な生成（ベータ）」のタブ。`false` で再デプロイすると、資源は残したまま画面から外れる（[高度な生成ガイド](../docs/advanced_generation_guide.md)）。閉域の構成ではいつも無効 |
 | `dataAgentRuntimeArn` / `dataAgentRegion` | なし | データ分析エージェント連携 |
@@ -335,7 +334,7 @@ Bedrock の推論を送ってよい範囲を `global`（既定）か `jp`（国�
 | ペルソナ生成・インサイト・レポート | Claude Sonnet 5.5 | Claude Haiku 5.5 |
 | 議論・インタビューの既定 | Claude Haiku 5.5 | Claude Haiku 5.5 |
 | マスアンケート | Claude Haiku 5.5 | Claude Haiku 5.5 |
-| 議論・インタビューで選べるモデル | Claude Haiku 5.5、Claude Haiku 4.5、Claude Sonnet 5.5、Claude Sonnet 5、追加のモデル（有効なときだけ） | Claude Haiku 5.5、Claude Haiku 4.5 |
+| 議論・インタビューで選べるモデル | Claude Haiku 5.5、Claude Haiku 4.5、Claude Sonnet 5.5、Claude Sonnet 5、GPT-6.1 Terra・GPT-6 Luna（管理者がシステム設定で ON にしたときだけ） | Claude Haiku 5.5、Claude Haiku 4.5 |
 
 指定のしかた:
 
@@ -345,7 +344,7 @@ Bedrock の推論を送ってよい範囲を `global`（既定）か `jp`（国�
 制約:
 
 - `jp` は、リージョンが `ap-northeast-1` か `ap-northeast-3` のときだけ使えます
-- `jp` と追加のモデル（`enableAdditionalPersonaModels: true`）は同時に使えません。追加のモデルは米国のリージョンを呼ぶためです
+- `jp` では GPT モデルを使えません（国内の推論プロファイルがないため）。システム設定にも項目が出ず、GPT モデルの ID を `jp` で明示すると synth で止まります
 - 範囲を変えても、保存済みのペルソナのモデル設定は書き換えません。アプリが呼ぶときに、範囲の中の同じモデルに読み替えます
 
 ## マスアンケートの並列数と打ち切り時間

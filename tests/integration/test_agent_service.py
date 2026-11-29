@@ -15,7 +15,6 @@ from src.services.agent_service import (
     ReportGenerationCapacityError,
     PersonaAgent,
     FacilitatorAgent,
-    _documents_with_mantle_filenames,
     _is_input_rejected,
 )
 from src.models.persona import Persona
@@ -57,7 +56,7 @@ class TestAgentService:
         boto_client_config (with retries) must be set against Connection closed
         errors at stream start.
 
-        If the real AGENT_MODEL_ID env var is a Mantle model, the Mantle path is
+        If the real AGENT_MODEL_ID env var is a GPT model, the Responses API path is
         taken even without model_id and BedrockModel is never called, so config is
         mocked explicitly to pin a Bedrock model.
 
@@ -105,25 +104,11 @@ class TestAgentService:
             == "global.anthropic.claude-sonnet-5"
         )
 
-    @patch("src.services.agent_service.config")
-    def test_create_model_mantle_disabled_raises_config_error(self, mock_config):
-        """Selecting a Mantle model while ENABLE_ADDITIONAL_PERSONA_MODELS is off gives a CONFIG error."""
-        mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = False
-        mock_config.INFERENCE_SCOPE = "global"
-
-        with (
-            patch("src.services.agent_service.Agent"),
-            patch("src.services.agent_service.BedrockModel"),
-        ):
-            agent_service = AgentService()
-
-        with pytest.raises(AgentConfigurationError) as exc_info:
-            agent_service._create_model("openai.gpt-5.6-terra")
-
-        assert exc_info.value.code is ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED
-
-    def test_create_model_mantle_enabled_uses_bedrock_mantle_config(self):
-        """With Mantle enabled, OpenAIResponsesModel gets bedrock_mantle_config and max_output_tokens."""
+    @pytest.mark.parametrize(
+        "model_id", ["global.openai.gpt-6.1-terra", "global.openai.gpt-6-luna"]
+    )
+    def test_create_model_gpt_uses_bedrock_runtime_in_deploy_region(self, model_id):
+        """GPT goes through OpenAIResponsesModel to bedrock-runtime in the deploy region (Tokyo)."""
         with (
             patch("src.services.agent_service.Agent"),
             patch("src.services.agent_service.BedrockModel"),
@@ -136,71 +121,67 @@ class TestAgentService:
                 "strands.models.openai_responses.OpenAIResponsesModel"
             ) as mock_openai_model,
         ):
-            mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = True
-            mock_config.AGENT_MAX_TOKENS = 32000
-            mock_config.INFERENCE_SCOPE = "global"
-            mock_config.AWS_REGION = "us-east-1"
-
-            agent_service._create_model("openai.gpt-5.6-terra")
-
-            mock_openai_model.assert_called_once()
-            call_kwargs = mock_openai_model.call_args.kwargs
-            assert call_kwargs["model_id"] == "openai.gpt-5.6-terra"
-            assert call_kwargs["bedrock_mantle_config"] == {"region": "us-east-1"}
-            assert call_kwargs["params"] == {"max_output_tokens": 32000}
-
-    def test_create_model_mantle_enabled_follows_deploy_region_when_supported(self):
-        """If the deploy region supports Mantle (us-west-2), that region is used."""
-        with (
-            patch("src.services.agent_service.Agent"),
-            patch("src.services.agent_service.BedrockModel"),
-        ):
-            agent_service = AgentService()
-
-        with (
-            patch("src.services.agent_service.config") as mock_config,
-            patch(
-                "strands.models.openai_responses.OpenAIResponsesModel"
-            ) as mock_openai_model,
-        ):
-            mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = True
-            mock_config.AGENT_MAX_TOKENS = 32000
-            mock_config.INFERENCE_SCOPE = "global"
-            mock_config.AWS_REGION = "us-west-2"
-
-            agent_service._create_model("google.gemma-4-31b")
-
-            call_kwargs = mock_openai_model.call_args.kwargs
-            assert call_kwargs["bedrock_mantle_config"] == {"region": "us-west-2"}
-
-    def test_create_model_mantle_enabled_falls_back_when_deploy_region_unsupported(
-        self,
-    ):
-        """If the deploy region does not support Mantle (Tokyo), fall back to us-east-1."""
-        with (
-            patch("src.services.agent_service.Agent"),
-            patch("src.services.agent_service.BedrockModel"),
-        ):
-            agent_service = AgentService()
-
-        with (
-            patch("src.services.agent_service.config") as mock_config,
-            patch(
-                "strands.models.openai_responses.OpenAIResponsesModel"
-            ) as mock_openai_model,
-        ):
-            mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = True
             mock_config.AGENT_MAX_TOKENS = 32000
             mock_config.INFERENCE_SCOPE = "global"
             mock_config.AWS_REGION = "ap-northeast-1"
 
+            agent_service._create_model(model_id)
+
+            mock_openai_model.assert_called_once()
+            call_kwargs = mock_openai_model.call_args.kwargs
+            assert call_kwargs["model_id"] == model_id
+            assert call_kwargs["bedrock_mantle_config"] == {
+                "endpoint": "bedrock-runtime",
+                "region": "ap-northeast-1",
+            }
+            assert call_kwargs["params"] == {"max_output_tokens": 32000}
+
+    def test_create_model_gpt_missing_openai_extra_is_config_error(self):
+        """Without the OpenAI extra, creating a GPT model is a CONFIG error, not an init failure."""
+        with (
+            patch("src.services.agent_service.Agent"),
+            patch("src.services.agent_service.BedrockModel"),
+        ):
+            agent_service = AgentService()
+
+        with (
+            patch("src.services.agent_service.config") as mock_config,
+            patch.object(
+                agent_service,
+                "_create_openai_responses_model_instance",
+                side_effect=ImportError("openai"),
+            ),
+        ):
+            mock_config.INFERENCE_SCOPE = "global"
+            mock_config.AWS_REGION = "ap-northeast-1"
+            with pytest.raises(AgentConfigurationError) as exc_info:
+                agent_service._create_model("global.openai.gpt-6-luna")
+
+        assert exc_info.value.code is ErrorCode.AGENT_SDK_UNAVAILABLE
+
+    def test_retired_gpt_id_is_called_as_the_default_claude(self):
+        """A retired ID (Mantle-era GPT) is unknown and gets the environment default."""
+        with (
+            patch("src.services.agent_service.Agent"),
+            patch("src.services.agent_service.BedrockModel") as mock_bedrock_model,
+            patch("src.services.agent_service.config") as mock_config,
+        ):
+            mock_config.INFERENCE_SCOPE = "global"
+            mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
+            mock_config.AWS_REGION = "ap-northeast-1"
+            mock_config.get_aws_credentials.return_value = {}
+            agent_service = AgentService()
+            mock_bedrock_model.reset_mock()
+
             agent_service._create_model("openai.gpt-5.6-terra")
 
-            call_kwargs = mock_openai_model.call_args.kwargs
-            assert call_kwargs["bedrock_mantle_config"] == {"region": "us-east-1"}
+            assert (
+                mock_bedrock_model.call_args.kwargs["model_id"]
+                == "global.anthropic.claude-haiku-5-5"
+            )
 
     def test_create_model_bedrock_follows_deploy_region(self):
-        """Claude (BEDROCK) models are not bound by the Mantle constraint and follow the deploy region."""
+        """Claude (BEDROCK) models follow the deploy region."""
         with (
             patch("src.services.agent_service.Agent"),
             patch("src.services.agent_service.BedrockModel") as mock_bedrock_model,
@@ -271,7 +252,7 @@ class TestAgentService:
     def test_create_persona_agent(self, mock_config, mock_bedrock_model, mock_agent):
         """Persona agent creation tests.
 
-        If the real AGENT_MODEL_ID env var is a Mantle model, the Mantle path is
+        If the real AGENT_MODEL_ID env var is a GPT model, the Responses API path is
         taken even without model_id and BedrockModel is never called, so config is
         mocked explicitly to pin a Bedrock model.
 
@@ -320,7 +301,7 @@ class TestAgentService:
     ):
         """Facilitator agent creation tests.
 
-        If the real AGENT_MODEL_ID env var is a Mantle model, the Mantle path is
+        If the real AGENT_MODEL_ID env var is a GPT model, the Responses API path is
         taken even without model_id and BedrockModel is never called, so config is
         mocked explicitly to pin a Bedrock model.
 
@@ -708,40 +689,11 @@ class TestPersonaAgentMultimodal:
         # Check the document content is kept
         assert len(self.persona_agent._document_contents) == 1
 
-    def test_mantle_agent_appends_extension_to_document_name(self):
-        """For Mantle models, add an extension to the document name before passing it to the agent.
+    def test_document_name_is_sent_without_extension(self):
+        """Converse does not allow dots in the name, so the extension-less name is sent as is.
 
-        Bedrock Mantle reads the file type from the filename, but Strands sends the
-        document name without an extension, so it is added here when requires_mantle=True
-        (Issue #122 follow-up).
-
+        The Responses API on bedrock-runtime reads such a PDF too, so no model adds one.
         """
-        mantle_agent = PersonaAgent(
-            self.test_persona,
-            self.system_prompt,
-            self.mock_agent,
-            requires_mantle=True,
-        )
-        self.mock_agent.return_value = "PDFを読みました"
-
-        mantle_agent.set_document_contents(
-            [
-                {
-                    "document": {
-                        "name": "report_2027",
-                        "format": "pdf",
-                        "source": {"bytes": b"fake_pdf"},
-                    }
-                }
-            ]
-        )
-        mantle_agent.respond("この資料について")
-
-        call_args = self.mock_agent.call_args[0][0]
-        assert call_args[1]["document"]["name"] == "report_2027.pdf"
-
-    def test_non_mantle_agent_keeps_document_name_without_extension(self):
-        """Claude (Converse) does not allow dots in the name, so no extension is added."""
         self.mock_agent.return_value = "PDFを読みました"
 
         self.persona_agent.set_document_contents(
@@ -759,74 +711,6 @@ class TestPersonaAgentMultimodal:
 
         call_args = self.mock_agent.call_args[0][0]
         assert call_args[1]["document"]["name"] == "report_2027"
-
-    def test_mantle_agent_appends_extension_in_streaming(self):
-        """The streaming path (respond_streaming) also adds the extension.
-
-        Realtime discussions and interviews go through respond_streaming, so check
-        that the same filename completion applies as in the non-streaming path
-        (Issue #122 follow-up).
-
-        """
-        mantle_agent = PersonaAgent(
-            self.test_persona,
-            self.system_prompt,
-            self.mock_agent,
-            requires_mantle=True,
-        )
-        mantle_agent.set_document_contents(
-            [
-                {
-                    "document": {
-                        "name": "report_2027",
-                        "format": "pdf",
-                        "source": {"bytes": b"fake_pdf"},
-                    }
-                }
-            ]
-        )
-        # Consume the generator to the end so the agent call is made
-        list(mantle_agent.respond_streaming("この資料について"))
-
-        call_args = self.mock_agent.call_args[0][0]
-        assert isinstance(call_args, list)
-        assert call_args[1]["document"]["name"] == "report_2027.pdf"
-
-
-class TestDocumentsWithMantleFilenames:
-    """Tests for the _documents_with_mantle_filenames helper."""
-
-    def test_appends_extension_from_format(self):
-        result = _documents_with_mantle_filenames(
-            [{"document": {"name": "doc", "format": "pdf", "source": {"bytes": b""}}}]
-        )
-        assert result[0]["document"]["name"] == "doc.pdf"
-
-    def test_does_not_double_append(self):
-        result = _documents_with_mantle_filenames(
-            [
-                {
-                    "document": {
-                        "name": "doc.pdf",
-                        "format": "pdf",
-                        "source": {"bytes": b""},
-                    }
-                }
-            ]
-        )
-        assert result[0]["document"]["name"] == "doc.pdf"
-
-    def test_leaves_image_blocks_untouched(self):
-        block = {"image": {"format": "png", "source": {"bytes": b""}}}
-        result = _documents_with_mantle_filenames([block])
-        assert result[0] == block
-
-    def test_does_not_mutate_input(self):
-        original = {
-            "document": {"name": "doc", "format": "csv", "source": {"bytes": b""}}
-        }
-        _documents_with_mantle_filenames([original])
-        assert original["document"]["name"] == "doc"
 
 
 class TestStructuredOutputRetry:
@@ -1125,7 +1009,7 @@ class TestReportGenerationCapacity:
 
 
 class TestInferenceScopeModelResolution:
-    """The model called and requires_mantle are decided by the spec after remapping."""
+    """The model called is decided by the spec after remapping."""
 
     JP_HAIKU_5_5 = "jp.anthropic.claude-haiku-5-5"
     JP_HAIKU_4_5 = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -1137,7 +1021,6 @@ class TestInferenceScopeModelResolution:
 
         monkeypatch.setattr(module.config, "INFERENCE_SCOPE", "jp")
         monkeypatch.setattr(module.config, "AGENT_MODEL_ID", self.JP_HAIKU_5_5)
-        monkeypatch.setattr(module.config, "ENABLE_ADDITIONAL_PERSONA_MODELS", False)
         monkeypatch.setattr(module.config, "AWS_REGION", "ap-northeast-1")
 
     @patch("src.services.agent_service.Agent")
@@ -1176,10 +1059,10 @@ class TestInferenceScopeModelResolution:
 
     @patch("src.services.agent_service.Agent")
     @patch("src.services.agent_service.BedrockModel")
-    def test_stored_gemma_in_jp_is_the_jp_default_without_mantle(
+    def test_stored_gpt_in_jp_is_the_jp_default(
         self, mock_bedrock_model, mock_agent, jp
     ):
-        """A stored Gemma is called with the jp default and not treated as Mantle (not blocked even if the setting is off)."""
+        """A stored GPT is called with the jp default (no jp GPT profile) through Converse."""
         service = AgentService()
         service._create_tool_logging_callback = Mock(return_value=None)
         mock_bedrock_model.reset_mock()
@@ -1195,11 +1078,11 @@ class TestInferenceScopeModelResolution:
                 goals=[],
             ),
             "sys",
-            model_id="google.gemma-4-31b",
+            model_id="global.openai.gpt-6.1-terra",
         )
 
         assert mock_bedrock_model.call_args.kwargs["model_id"] == self.JP_HAIKU_5_5
-        assert persona_agent.requires_mantle is False
+        assert persona_agent.agent is mock_agent.return_value
 
     @patch("src.services.agent_service.Agent")
     @patch("src.services.agent_service.BedrockModel")
@@ -1316,11 +1199,13 @@ def _bedrock_rejection():
     )
 
 
-def _mantle_rejection():
+def _responses_api_rejection():
     import httpx
     import openai
 
-    request = httpx.Request("POST", "https://bedrock-mantle.example/v1/responses")
+    request = httpx.Request(
+        "POST", "https://bedrock-runtime.example/openai/v1/responses"
+    )
     return openai.BadRequestError(
         "invalid image",
         response=httpx.Response(400, request=request),
@@ -1360,7 +1245,7 @@ def _bedrock_stream_rejection():
 REJECTIONS = {
     "bedrock_validation": _bedrock_rejection,
     "bedrock_stream_validation": _bedrock_stream_rejection,
-    "mantle_400": _mantle_rejection,
+    "responses_api_400": _responses_api_rejection,
     "wrapped_validation": _wrapped_rejection,
 }
 

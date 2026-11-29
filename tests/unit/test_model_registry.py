@@ -1,14 +1,13 @@
 """Unit tests for model_registry.
 
 Checks the table and list per inference scope, resolve_model_spec (which decides the
-model to call, with remapping), display_name_for (never raises) and resolve_call_region.
+model to call, with remapping) and display_name_for (never raises).
 """
 
 import pytest
 
 from src.config import Config
 from src.models.model_registry import (
-    MANTLE_FALLBACK_REGION,
     SCOPE_DEFAULTS,
     SUPPORTED_MODELS,
     InferenceScope,
@@ -17,7 +16,6 @@ from src.models.model_registry import (
     display_name_for,
     list_selectable_models,
     models_in_scope,
-    resolve_call_region,
     resolve_model_spec,
 )
 
@@ -29,10 +27,9 @@ GLOBAL_SONNET_5 = "global.anthropic.claude-sonnet-5"
 GLOBAL_SONNET_5_5 = "global.anthropic.claude-sonnet-5-5"
 JP_HAIKU_5_5 = "jp.anthropic.claude-haiku-5-5"
 JP_HAIKU_4_5 = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
-GEMMA = "google.gemma-4-31b"
-TERRA = "openai.gpt-5.6-terra"
-LUNA = "openai.gpt-5.6-luna"
-MANTLE_MODEL_IDS = {TERRA, LUNA, GEMMA}
+TERRA = "global.openai.gpt-6.1-terra"
+LUNA = "global.openai.gpt-6-luna"
+OPT_IN_MODEL_IDS = {TERRA, LUNA}
 
 
 class TestScopeDefaults:
@@ -65,7 +62,7 @@ class TestScopeDefaults:
 class TestScopeTables:
     """A table with scope and baseModel."""
 
-    def test_global_has_seven_models(self):
+    def test_global_has_six_models(self):
         ids = [spec.model_id for spec in models_in_scope(InferenceScope.GLOBAL)]
         assert ids == [
             GLOBAL_HAIKU_5_5,
@@ -74,14 +71,13 @@ class TestScopeTables:
             GLOBAL_SONNET_5,
             TERRA,
             LUNA,
-            GEMMA,
         ]
 
-    def test_jp_has_two_models_only_jp_prefixed_without_mantle(self):
+    def test_jp_has_two_models_only_jp_prefixed_without_opt_in(self):
         specs = models_in_scope(InferenceScope.JP)
         assert [spec.model_id for spec in specs] == [JP_HAIKU_5_5, JP_HAIKU_4_5]
         assert all(spec.model_id.startswith("jp.") for spec in specs)
-        assert not any(spec.requires_mantle for spec in specs)
+        assert not any(spec.requires_admin_opt_in for spec in specs)
 
     @pytest.mark.parametrize("scope", list(InferenceScope))
     def test_exactly_one_default_per_scope_matching_scope_defaults(self, scope):
@@ -98,12 +94,27 @@ class TestScopeTables:
             assert global_spec.display_name == jp_spec.display_name
         assert SUPPORTED_MODELS[GLOBAL_HAIKU_5_5].display_name == "Claude Haiku 5.5"
 
-    def test_mantle_ids_match_the_cdk_additional_model_ids(self):
-        """The same three as the extra model IDs in CDK (deployment-profile.ts)."""
-        mantle = {
-            spec.model_id for spec in SUPPORTED_MODELS.values() if spec.requires_mantle
+    def test_opt_in_ids_match_the_cdk_additional_model_ids(self):
+        """The same two as the extra model IDs in CDK (deployment-profile.ts)."""
+        opt_in = {
+            spec.model_id
+            for spec in SUPPORTED_MODELS.values()
+            if spec.requires_admin_opt_in
         }
-        assert mantle == MANTLE_MODEL_IDS
+        assert opt_in == OPT_IN_MODEL_IDS
+
+    def test_gpt_models_use_the_responses_api(self):
+        """GPT goes through the Responses API (Converse rejects document blocks)."""
+        for model_id in OPT_IN_MODEL_IDS:
+            assert SUPPORTED_MODELS[model_id].provider == ModelProvider.OPENAI_RESPONSES
+
+    def test_retired_models_are_gone(self):
+        for retired in (
+            "openai.gpt-5.6-terra",
+            "openai.gpt-5.6-luna",
+            "google.gemma-4-31b",
+        ):
+            assert retired not in SUPPORTED_MODELS
 
     def test_every_spec_belongs_to_its_scope_by_prefix(self):
         for spec in SUPPORTED_MODELS.values():
@@ -115,9 +126,9 @@ class TestScopeTables:
 
 
 class TestListSelectableModels:
-    """Only models belonging to the scope. Mantle models only when enabled."""
+    """Only models belonging to the scope. GPT models only when the administrator allows them."""
 
-    def test_global_disabled_lists_haiku_5_5_first_without_mantle(self):
+    def test_global_disabled_lists_haiku_5_5_first_without_gpt(self):
         ids = [
             spec.model_id
             for spec in list_selectable_models(False, InferenceScope.GLOBAL)
@@ -129,7 +140,7 @@ class TestListSelectableModels:
             GLOBAL_SONNET_5,
         ]
 
-    def test_global_enabled_includes_mantle(self):
+    def test_global_enabled_includes_gpt(self):
         ids = [spec.model_id for spec in list_selectable_models(True, "global")]
         assert ids == [
             GLOBAL_HAIKU_5_5,
@@ -138,7 +149,6 @@ class TestListSelectableModels:
             GLOBAL_SONNET_5,
             TERRA,
             LUNA,
-            GEMMA,
         ]
 
     @pytest.mark.parametrize("enabled", [True, False])
@@ -162,9 +172,9 @@ class TestDefaultSelectableModelId:
         models = list_selectable_models(False, "jp")
         assert default_selectable_model_id(models, "custom.model") == JP_HAIKU_5_5
 
-    def test_mantle_agent_model_hidden_from_list_falls_back(self):
+    def test_gpt_agent_model_hidden_from_list_falls_back(self):
         models = list_selectable_models(False, "global")
-        assert default_selectable_model_id(models, GEMMA) == GLOBAL_HAIKU_5_5
+        assert default_selectable_model_id(models, TERRA) == GLOBAL_HAIKU_5_5
 
 
 class TestResolveModelSpec:
@@ -178,7 +188,8 @@ class TestResolveModelSpec:
                 GLOBAL_SONNET_5,
                 JP_HAIKU_5_5,
             ),  # no equivalent in the domestic scope, so the default
-            (GEMMA, JP_HAIKU_5_5),  # Mantle models get the default
+            (TERRA, JP_HAIKU_5_5),  # GPT has no domestic profile, so the default
+            ("openai.gpt-5.6-terra", JP_HAIKU_5_5),  # retired IDs get the default
             (
                 "unknown.model-id",
                 JP_HAIKU_5_5,
@@ -188,10 +199,6 @@ class TestResolveModelSpec:
     def test_functional_spec_examples_in_jp(self, stored, expected):
         spec = resolve_model_spec(stored, "jp", JP_HAIKU_5_5)
         assert spec.model_id == expected
-
-    def test_gemma_in_jp_has_no_request_limit(self):
-        """Size is judged with the spec after remapping (Gemma's 3.5 MB is not used)."""
-        assert resolve_model_spec(GEMMA, "jp", JP_HAIKU_5_5).max_request_bytes is None
 
     @pytest.mark.parametrize(
         ("stored", "expected"),
@@ -219,10 +226,14 @@ class TestResolveModelSpec:
         spec = resolve_model_spec("unknown.model-id", "global", GLOBAL_HAIKU_5_5)
         assert spec.model_id == GLOBAL_HAIKU_5_5
 
-    def test_unknown_id_follows_a_mantle_default_in_global(self):
-        spec = resolve_model_spec("unknown.model-id", "global", GEMMA)
-        assert spec.model_id == GEMMA
-        assert spec.requires_mantle is True
+    def test_retired_gpt_id_in_global_goes_to_agent_model_id(self):
+        spec = resolve_model_spec("openai.gpt-5.6-luna", "global", GLOBAL_HAIKU_5_5)
+        assert spec.model_id == GLOBAL_HAIKU_5_5
+
+    def test_unknown_id_follows_a_gpt_default_in_global(self):
+        spec = resolve_model_spec("unknown.model-id", "global", LUNA)
+        assert spec.model_id == LUNA
+        assert spec.requires_admin_opt_in is True
 
     def test_default_from_another_scope_is_used_as_is(self):
         """Even if AGENT_MODEL_ID is an ID of another scope, it is called with that spec."""
@@ -239,8 +250,7 @@ class TestResolveModelSpec:
         assert spec.model_id == "custom.model-v1"
         assert spec.display_name == "custom.model-v1"
         assert spec.provider == ModelProvider.BEDROCK
-        assert spec.requires_mantle is False
-        assert spec.max_request_bytes is None
+        assert spec.requires_admin_opt_in is False
         assert spec.scope == InferenceScope.JP
 
     def test_unknown_scope_raises(self):
@@ -260,38 +270,3 @@ class TestDisplayNameFor:
     def test_jp_id_has_the_same_name_as_global(self):
         assert display_name_for(JP_HAIKU_4_5) == "Claude Haiku 4.5"
         assert display_name_for(GLOBAL_HAIKU_4_5) == "Claude Haiku 4.5"
-
-
-class TestGemma4RequestSizeLimit:
-    def test_gemma4_has_request_byte_limit(self):
-        spec = SUPPORTED_MODELS[GEMMA]
-        assert spec.max_request_bytes == int(3.5 * 1024 * 1024)
-
-    def test_other_models_have_no_request_byte_limit(self):
-        for model_id, spec in SUPPORTED_MODELS.items():
-            if model_id == GEMMA:
-                continue
-            assert spec.max_request_bytes is None
-
-
-class TestResolveCallRegion:
-    def test_bedrock_model_follows_deploy_region(self):
-        """Claude (BEDROCK) has no Mantle constraint and follows the deployment region as is."""
-        spec = SUPPORTED_MODELS[GLOBAL_HAIKU_4_5]
-        assert resolve_call_region(spec, "ap-northeast-1") == "ap-northeast-1"
-
-    def test_mantle_model_follows_deploy_region_when_supported(self):
-        """If the deployment region supports Mantle (us-west-2), it is used as is."""
-        spec = SUPPORTED_MODELS[TERRA]
-        assert resolve_call_region(spec, "us-west-2") == "us-west-2"
-
-    def test_mantle_model_falls_back_when_deploy_region_unsupported(self):
-        """If the deployment region does not support Mantle (Tokyo), it falls back."""
-        spec = SUPPORTED_MODELS[GEMMA]
-        assert resolve_call_region(spec, "ap-northeast-1") == MANTLE_FALLBACK_REGION
-
-    def test_mantle_fallback_region_is_itself_supported(self):
-        """If the fallback region does not support Mantle, it would be unsupported forever."""
-        from src.models.model_registry import MANTLE_SUPPORTED_REGIONS
-
-        assert MANTLE_FALLBACK_REGION in MANTLE_SUPPORTED_REGIONS

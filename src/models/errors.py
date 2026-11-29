@@ -653,18 +653,19 @@ class ErrorCode(StrEnum):
         "discussion_model_unsupported",
         ErrorKind.VALIDATION,
     )
-    # An additional persona base model (non-Anthropic, via Bedrock Mantle) was
-    # selected but the operator has not enabled ENABLE_ADDITIONAL_PERSONA_MODELS.
+    # A GPT model was selected but the administrator has not turned the GPT
+    # models on in the settings screen (or this environment cannot offer them).
     # Needs action on the settings screen.
     DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED = (
         "discussion_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
-    # The total size of documents (images included) exceeds the selected model's limit
-    # (Gemma4 = 3.5MB, etc.). CAPACITY, since changing the model or attaching less fixes it.
-    DISCUSSION_MODEL_INPUT_TOO_LARGE = (
-        "discussion_model_input_too_large",
-        ErrorKind.CAPACITY,
+    # The selected model cannot be set up in this environment (the OpenAI SDK
+    # extra for the GPT models is not installed). Choosing another model or
+    # asking the operator fixes it; the administrator's switch does not.
+    DISCUSSION_MODEL_SETUP_MISSING = (
+        "discussion_model_setup_missing",
+        ErrorKind.CONFIG,
     )
 
     # --- Discussion reports ---
@@ -774,18 +775,18 @@ class ErrorCode(StrEnum):
         "interview_model_unsupported",
         ErrorKind.VALIDATION,
     )
-    # An additional persona base model (non-Anthropic, via Bedrock Mantle) was
-    # selected but the operator has not enabled ENABLE_ADDITIONAL_PERSONA_MODELS.
+    # A GPT model was selected but the administrator has not turned the GPT
+    # models on in the settings screen (or this environment cannot offer them).
     # Needs action on the settings screen.
     INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED = (
         "interview_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
-    # The total size of documents (images included) exceeds the selected model's limit
-    # (Gemma4 = 3.5MB, etc.). CAPACITY, since changing the model or attaching less fixes it.
-    INTERVIEW_MODEL_INPUT_TOO_LARGE = (
-        "interview_model_input_too_large",
-        ErrorKind.CAPACITY,
+    # The selected model cannot be set up in this environment (the OpenAI SDK
+    # extra for the GPT models is not installed).
+    INTERVIEW_MODEL_SETUP_MISSING = (
+        "interview_model_setup_missing",
+        ErrorKind.CONFIG,
     )
 
     # --- Service layer (agent/AI/database/storage infrastructure) ---
@@ -795,14 +796,6 @@ class ErrorCode(StrEnum):
     # resolve to user-facing wording; they exist so no CodedError subclass in
     # this codebase is raised without a code.
     AGENT_SDK_UNAVAILABLE = ("agent_sdk_unavailable", ErrorKind.CONFIG)
-    # An additional persona base model was selected while
-    # ENABLE_ADDITIONAL_PERSONA_MODELS is off. The Manager converts it to
-    # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED /
-    # INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED.
-    AGENT_MODEL_ADDITIONAL_MODELS_DISABLED = (
-        "agent_model_additional_models_disabled",
-        ErrorKind.CONFIG,
-    )
     AGENT_INITIALIZATION_FAILED = (
         "agent_initialization_failed",
         ErrorKind.TRANSIENT,

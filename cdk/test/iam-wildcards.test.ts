@@ -40,10 +40,9 @@ const SURVEY_MODEL_ARNS = [
   `arn:aws:bedrock:*:${ACCOUNT}:inference-profile/global.anthropic.claude-haiku-5-5`,
   'arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5',
 ];
-/** Exceptions added only when enableAdditionalPersonaModels is set. */
-const MANTLE_WILDCARD_EXCEPTIONS: Record<string, string> = {
-  'bedrock-mantle:CallWithBearerToken':
-    'リソースの種類を持たない（条件キー bedrock-mantle:BearerTokenType だけ）',
+/** Exceptions added only where the GPT models are offered (public Stage, global scope). */
+const GPT_WILDCARD_EXCEPTIONS: Record<string, string> = {
+  'bedrock:CallWithBearerToken': 'リソースの種類を持たない（Bearer トークンでの呼び出しの許可）',
 };
 
 /** The three inference ARNs (foundation model and inference profile use `*` for the region). */
@@ -88,6 +87,8 @@ interface Variant {
   data: string;
   build: () => Template[];
   expectedWildcards: string[];
+  /** Whether the Stage offers the GPT models (public global only). */
+  gptOffered: boolean;
 }
 
 const VARIANTS: Variant[] = [
@@ -95,16 +96,11 @@ const VARIANTS: Variant[] = [
     name: '既定の dev の値',
     data: 'AIPersonaDev/Data',
     build: () => templates({}),
-    expectedWildcards: Object.keys(WILDCARD_EXCEPTIONS),
-  },
-  {
-    name: 'enableAdditionalPersonaModels: true',
-    data: 'AIPersonaDev/Data',
-    build: () => templates({ enableAdditionalPersonaModels: true }),
     expectedWildcards: [
       ...Object.keys(WILDCARD_EXCEPTIONS),
-      ...Object.keys(MANTLE_WILDCARD_EXCEPTIONS),
+      ...Object.keys(GPT_WILDCARD_EXCEPTIONS),
     ],
+    gptOffered: true,
   },
   {
     // Closed Stage: Data and App only (no Edge). The verification EC2 role has managed policies only and adds no `*` statements
@@ -112,6 +108,7 @@ const VARIANTS: Variant[] = [
     data: 'AIPersonaDevClosed/Data',
     build: () => Object.values(synthClosed().templates),
     expectedWildcards: Object.keys(WILDCARD_EXCEPTIONS),
+    gptOffered: false,
   },
 ];
 
@@ -162,7 +159,7 @@ const resourcesOf = (s: any): any[] => [s.Resource].flat().filter((r) => r !== u
 const withAction = (docs: PolicyDoc[], action: string) =>
   statementsOf(docs).filter((s) => actionsOf(s).includes(action));
 
-describe.each(VARIANTS)('IAM（$name）', ({ data: DATA, build, expectedWildcards }) => {
+describe.each(VARIANTS)('IAM（$name）', ({ data: DATA, build, expectedWildcards, gptOffered }) => {
   const QUERIED_INDEX_ARNS = queriedIndexArns(DATA);
   const all = build();
   const docs = policyDocs(all);
@@ -199,7 +196,7 @@ describe.each(VARIANTS)('IAM（$name）', ({ data: DATA, build, expectedWildcard
     }
   });
 
-  test('bedrock:InvokeModel: タスクロールは推論の 3 つの ARN、ステートマシンはアンケートのモデルだけ', () => {
+  test('bedrock:InvokeModel: タスクロールは推論の 3 つの ARN（GPT を提供するなら既定の project も）、ステートマシンはアンケートのモデルだけ', () => {
     const holders = (d: PolicyDoc) =>
       d.document.Statement.some((s) => actionsOf(s).includes('bedrock:InvokeModel'));
     const task = docs.filter((d) => holders(d) && d.roles.some((r) => r.startsWith('AppTaskDefinitionTaskRole')));
@@ -211,7 +208,9 @@ describe.each(VARIANTS)('IAM（$name）', ({ data: DATA, build, expectedWildcard
         .filter((s) => actionsOf(s).includes('bedrock:InvokeModel'))
         .flatMap(resourcesOf)
         .sort();
-    expect(resources(task)).toEqual([...INFERENCE_ARNS].sort());
+    // The default project is for the GPT models (Responses API on bedrock-runtime)
+    const project = gptOffered ? [`arn:aws:bedrock:${REGION}:${ACCOUNT}:project/default`] : [];
+    expect(resources(task)).toEqual([...INFERENCE_ARNS, ...project].sort());
     expect(resources(survey)).toEqual([...SURVEY_MODEL_ARNS].sort());
   });
 
@@ -332,20 +331,37 @@ describe('IAM: 高度な生成の Code Interpreter（ベータ、U1、NFR3.4）'
   });
 });
 
-describe('IAM: Bedrock Mantle（enableAdditionalPersonaModels: true）', () => {
-  const docs = policyDocs(templates({ enableAdditionalPersonaModels: true }));
+describe('IAM: GPT モデル（bedrock-runtime の Responses API）', () => {
+  const docs = policyDocs(templates({}));
 
-  test('bedrock-mantle:CreateInference はこのアカウントの project の ARN（リージョンは *）だけ', () => {
-    const statements = withAction(docs, 'bedrock-mantle:CreateInference');
+  test('公開の Stage は既定の project だけに推論を許す（Stack のリージョン）', () => {
+    const projectArn = `arn:aws:bedrock:${REGION}:${ACCOUNT}:project/default`;
+    const statements = statementsOf(docs).filter((s) => resourcesOf(s).includes(projectArn));
     expect(statements).toHaveLength(1);
-    expect(resourcesOf(statements[0])).toEqual([
-      `arn:aws:bedrock-mantle:*:${ACCOUNT}:project/*`,
+    expect(resourcesOf(statements[0])).toEqual([projectArn]);
+    expect([...actionsOf(statements[0])].sort()).toEqual([
+      'bedrock:InvokeModel',
+      'bedrock:InvokeModelWithResponseStream',
     ]);
   });
 
-  test('既定の dev の値では Mantle の操作を付けない', () => {
-    const defaults = policyDocs(templates({}));
-    const actions = statementsOf(defaults).flatMap(actionsOf);
+  test('Bearer トークンの許可は 1 つだけで、タスクロールにだけある', () => {
+    const statements = withAction(docs, 'bedrock:CallWithBearerToken');
+    expect(statements).toHaveLength(1);
+    const holders = docs.filter((d) => d.document.Statement.includes(statements[0]));
+    expect(holders.flatMap((d) => d.roles).every((r) => r.startsWith('AppTaskDefinitionTaskRole'))).toBe(true);
+  });
+
+  test('Mantle の操作はどこにもない', () => {
+    const actions = statementsOf(docs).flatMap(actionsOf);
     expect(actions.filter((a) => a.startsWith('bedrock-mantle:'))).toEqual([]);
+  });
+
+  test('閉域の Stage には GPT モデルの許可がない', () => {
+    const closed = policyDocs(Object.values(synthClosed().templates));
+    const actions = statementsOf(closed).flatMap(actionsOf);
+    expect(actions).not.toContain('bedrock:CallWithBearerToken');
+    const resources = statementsOf(closed).flatMap(resourcesOf);
+    expect(resources.filter((r) => typeof r === 'string' && r.endsWith(':project/default'))).toEqual([]);
   });
 });

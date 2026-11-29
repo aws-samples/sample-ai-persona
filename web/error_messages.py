@@ -444,12 +444,13 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.DISCUSSION_MODEL_UNSUPPORTED: (
         "選択されたモデルは利用できません。設定を確認してください"
     ),
-    ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED: (
-        "選択されたモデルは現在無効化されています。管理者に設定の有効化を依頼してください"
+    ErrorCode.DISCUSSION_MODEL_SETUP_MISSING: (
+        "選択されたモデルは、この環境では使う準備ができていません。"
+        "別のモデルを選ぶか、システムの運用担当者に問い合わせてください"
     ),
-    ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE: (
-        "選択したモデルの入力サイズ上限（最大{max_size_mb:.1f}MB）を超えています。"
-        "モデルを変更するか、添付ドキュメントを減らしてください"
+    ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED: (
+        "選択された GPT モデルは、いまは使えないように設定されています。"
+        "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
     ),
     # --- Discussion reports ---
     ErrorCode.REPORT_NOT_FOUND: "レポートが見つかりません",
@@ -531,13 +532,13 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.INTERVIEW_MODEL_UNSUPPORTED: (
         "選択されたモデルはインタビューで利用できません。設定を確認してください"
     ),
-    ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED: (
-        "選択されたモデルは現在無効化されています。"
-        "管理者にインタビュー用モデル設定の有効化を依頼してください"
+    ErrorCode.INTERVIEW_MODEL_SETUP_MISSING: (
+        "インタビューで選択されたモデルは、この環境では使う準備ができていません。"
+        "別のモデルを選ぶか、システムの運用担当者に問い合わせてください"
     ),
-    ErrorCode.INTERVIEW_MODEL_INPUT_TOO_LARGE: (
-        "選択したモデルのインタビューでの入力サイズ上限（最大{max_size_mb:.1f}MB）を"
-        "超えています。モデルを変更するか、添付ドキュメントを減らしてください"
+    ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED: (
+        "インタビューで選択された GPT モデルは、いまは使えないように設定されています。"
+        "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
     ),
     # --- Personas ---
     # {field} is resolved to a display name via _FIELD_LABELS.
@@ -615,7 +616,6 @@ _CATALOG: dict[ErrorCode, str] = {
     ),
     # --- Service layer (never reached because the Manager layer always converts to its own domain exception) ---
     ErrorCode.AGENT_SDK_UNAVAILABLE: "エージェントSDKが利用できません",
-    ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED: "選択されたモデルは現在無効化されています",
     ErrorCode.AGENT_INITIALIZATION_FAILED: "エージェントの初期化に失敗しました",
     ErrorCode.AGENT_COMMUNICATION_FAILED: "エージェントとの通信に失敗しました",
     ErrorCode.AI_BEDROCK_UNAVAILABLE: "Bedrockサービスが利用できません",

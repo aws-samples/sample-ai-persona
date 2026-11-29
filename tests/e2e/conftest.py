@@ -166,6 +166,7 @@ def start_discussion(
     topic: str,
     streaming: bool,
     rounds: int | None = None,
+    before_start: Callable[[Page], None] | None = None,
     on_stream: Callable[[Page], None] | None = None,
 ) -> str:
     """Start a discussion from /discussion/setup and return its ID on completion.
@@ -174,7 +175,8 @@ def start_discussion(
     ``streaming`` the 「リアルタイム表示」 path (SSE) is used and at least one
     message must appear in the live stream before the result is shown;
     ``on_stream`` then runs extra assertions against the live stream before
-    the final result is awaited.
+    the final result is awaited. ``before_start`` runs on the filled setup
+    screen just before the start button (e.g. to choose models).
     """
     page.goto("/discussion/setup")
     page.locator(f'label:has(input[name="mode"][value="{mode}"])').click()
@@ -184,6 +186,8 @@ def start_discussion(
     if rounds is not None:
         page.locator('input[name="rounds"]').fill(str(rounds))
     page.locator('input[x-model="streamingMode"]').set_checked(streaming)
+    if before_start is not None:
+        before_start(page)
 
     if streaming:
         page.locator('button:has-text("リアルタイム議論を開始")').click()

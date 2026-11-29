@@ -517,3 +517,130 @@ class TestAdvancedGenerationSection:
 
         with raises_code(SettingsManagerError, ErrorCode.DATABASE_OPERATION_FAILED):
             manager.advanced_generation_section(ADMIN)
+
+
+# --- The persona model (GPT) section ---
+
+_GPT_STORED = {
+    "setting_key": "persona_models",
+    "version": 4,
+    "allow_gpt": True,
+    "updated_by": "admin-9",
+    "updated_at": "2026-11-27T09:00:00+00:00",
+}
+
+
+@pytest.fixture
+def gpt_section(monkeypatch):
+    monkeypatch.setattr(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", True)
+    settings = Mock(spec=AppSettingsStore)
+    settings.get.return_value = dict(_GPT_STORED)
+    settings.put_if_version.return_value = 5
+    owners = Mock()
+    owners.label.return_value = "管理 太郎"
+    manager = SettingsManager(
+        knowledge_base_store=Mock(),
+        departments=Mock(),
+        binding_store=Mock(),
+        settings_store=settings,
+        owners=owners,
+        clock=lambda: NOW,
+    )
+    return manager, settings
+
+
+class TestPersonaModelsSection:
+    def test_admin_reads_the_section(self, gpt_section):
+        manager, settings = gpt_section
+
+        view = manager.persona_models_section(ADMIN)
+
+        assert view.setting.allow_gpt is True
+        assert view.setting.version == 4
+        assert view.updated_by_name == "管理 太郎"
+        settings.get.assert_called_with("persona_models")
+
+    def test_member_gets_404_and_nothing_is_read(self, gpt_section):
+        manager, settings = gpt_section
+
+        with raises_code(CodedError, ErrorCode.SETTINGS_NOT_FOUND):
+            manager.persona_models_section(MEMBER_A)
+        settings.get.assert_not_called()
+
+    def test_member_save_is_forbidden_and_nothing_is_written(self, gpt_section):
+        manager, settings = gpt_section
+
+        with raises_code(CodedError, ErrorCode.ACCESS_DENIED):
+            manager.save_persona_models_setting(
+                MEMBER_A, {"allow_gpt": "true", "version": "4"}
+            )
+        settings.put_if_version.assert_not_called()
+
+    def test_a_save_is_logged(self, gpt_section, logs):
+        manager, settings = gpt_section
+
+        view = manager.save_persona_models_setting(
+            ADMIN, {"allow_gpt": "", "version": "4"}
+        )
+
+        assert view.setting.allow_gpt is False
+        assert view.setting.version == 5 and view.notice == "saved"
+        assert view.updated_by_name == "管理 太郎"
+        (event,) = logs.events("settings.persona_models_changed")
+        assert event["actor_sub"] == ADMIN.sub
+        assert event["version"] == 5
+        assert event["allow_gpt"] is False
+
+    def test_a_lost_version_is_logged_and_raised(self, gpt_section, logs):
+        manager, settings = gpt_section
+        settings.put_if_version.side_effect = SettingsVersionConflict("lost")
+
+        with raises_code(SettingsManagerError, ErrorCode.SETTINGS_VERSION_CONFLICT):
+            manager.save_persona_models_setting(
+                ADMIN, {"allow_gpt": "true", "version": "3"}
+            )
+
+        (event,) = logs.events("settings.persona_models_conflict")
+        assert event == {**event, "actor_sub": ADMIN.sub, "sent_version": 3}
+        assert logs.events("settings.persona_models_changed") == []
+
+    def test_bad_version_is_the_managers_validation_error(self, gpt_section):
+        manager, settings = gpt_section
+
+        with raises_code(SettingsManagerError, ErrorCode.REQUEST_INVALID):
+            manager.save_persona_models_setting(
+                ADMIN, {"allow_gpt": "true", "version": "x"}
+            )
+        settings.put_if_version.assert_not_called()
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_the_section_is_offered_only_where_gpt_can_be_offered(
+        self, gpt_section, monkeypatch, enabled
+    ):
+        manager, _ = gpt_section
+        monkeypatch.setattr(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", enabled)
+
+        assert manager.is_persona_models_section_offered() is enabled
+
+    def test_the_environment_off_hides_the_section_and_its_save(
+        self, gpt_section, monkeypatch
+    ):
+        """The closed network Stage and jp: the same 404 as a missing page."""
+        manager, settings = gpt_section
+        monkeypatch.setattr(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", False)
+
+        with raises_code(SettingsManagerError, ErrorCode.SETTINGS_NOT_FOUND):
+            manager.persona_models_section(ADMIN)
+        with raises_code(SettingsManagerError, ErrorCode.SETTINGS_NOT_FOUND):
+            manager.save_persona_models_setting(
+                ADMIN, {"allow_gpt": "true", "version": "4"}
+            )
+        settings.get.assert_not_called()
+        settings.put_if_version.assert_not_called()
+
+    def test_an_unreadable_setting_is_the_managers_error(self, gpt_section):
+        manager, settings = gpt_section
+        settings.get.side_effect = AppSettingsStoreError("down")
+
+        with raises_code(SettingsManagerError, ErrorCode.DATABASE_OPERATION_FAILED):
+            manager.persona_models_section(ADMIN)

@@ -42,7 +42,6 @@ from src.models.insight_category import InsightCategory
 from src.models.model_registry import (
     default_selectable_model_id,
     display_name_for,
-    list_selectable_models,
 )
 from web.error_messages import (
     error_kind_of,
@@ -214,10 +213,8 @@ def _parse_categories_from_form(form_data) -> Optional[List[InsightCategory]]:  
 @router.get("/setup", response_class=HTMLResponse)
 async def discussion_setup_page(request: Request) -> Any:
     """Discussion setup page (the persona list is lazy-loaded with htmx)."""
-    # Match the list and the default selection to the inference scope
-    selectable_models = list_selectable_models(
-        config.ENABLE_ADDITIONAL_PERSONA_MODELS, config.INFERENCE_SCOPE
-    )
+    # The list follows the inference scope and the administrator's GPT switch
+    selectable_models = await _run(get_agent_discussion_manager().selectable_models)
     return templates.TemplateResponse(
         request,
         "discussion/setup.html",
@@ -225,7 +222,6 @@ async def discussion_setup_page(request: Request) -> Any:
             "request": request,
             "title": "議論設定",
             "selectable_models": selectable_models,
-            "enable_additional_models": config.ENABLE_ADDITIONAL_PERSONA_MODELS,
             "default_model_id": default_selectable_model_id(
                 selectable_models, config.AGENT_MODEL_ID
             ),

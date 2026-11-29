@@ -52,6 +52,9 @@ def _manager(**kwargs) -> AgentDiscussionManager:
     kwargs.setdefault("participants", _readable_participants())
     kwargs.setdefault("resource_lookup", Mock())
     kwargs.setdefault("discussion_records", Mock())
+    kwargs.setdefault(
+        "persona_model_policy", Mock(gpt_allowed=Mock(return_value=False))
+    )
     return AgentDiscussionManager(**kwargs)
 
 
@@ -235,10 +238,9 @@ class TestModelSelectionValidation:
         assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_UNSUPPORTED
 
     @patch("src.managers.shared.model_validation.config")
-    def test_create_persona_agents_mantle_disabled_raises_config(
+    def test_create_persona_agents_gpt_not_allowed_raises_config(
         self, mock_config, sample_persona, sample_persona_2
     ):
-        mock_config.ENABLE_ADDITIONAL_PERSONA_MODELS = False
         mock_config.INFERENCE_SCOPE = "global"
         manager = _manager()
         manager._agent_integration.build_agent = Mock()
@@ -247,13 +249,53 @@ class TestModelSelectionValidation:
             manager._create_persona_agents(
                 [sample_persona, sample_persona_2],
                 {},
-                persona_models={sample_persona.id: "openai.gpt-5.6-terra"},
+                persona_models={sample_persona.id: "global.openai.gpt-6.1-terra"},
                 principal=OWNER,
             )
 
         assert (
             exc_info.value.code is ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED
         )
+        manager._agent_integration.build_agent.assert_not_called()
+
+    @patch("src.managers.shared.model_validation.config")
+    def test_create_persona_agents_gpt_allowed_builds_agents(
+        self, mock_config, sample_persona, sample_persona_2
+    ):
+        mock_config.INFERENCE_SCOPE = "global"
+        mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
+        policy = Mock(gpt_allowed=Mock(return_value=True))
+        manager = _manager(persona_model_policy=policy)
+        manager._agent_integration.build_agent = Mock(
+            return_value=Mock(spec=PersonaAgent)
+        )
+
+        agents = manager._create_persona_agents(
+            [sample_persona, sample_persona_2],
+            {},
+            persona_models={sample_persona.id: "global.openai.gpt-6-luna"},
+            principal=OWNER,
+        )
+
+        assert len(agents) == 2
+        policy.gpt_allowed.assert_called()
+
+    @patch("src.managers.agent_discussion_manager.config")
+    def test_selectable_models_follow_the_administrator_setting(self, mock_config):
+        mock_config.INFERENCE_SCOPE = "global"
+        closed = _manager()
+        opened = _manager(
+            persona_model_policy=Mock(gpt_allowed=Mock(return_value=True))
+        )
+
+        closed_ids = [spec.model_id for spec in closed.selectable_models()]
+        opened_ids = [spec.model_id for spec in opened.selectable_models()]
+
+        assert "global.openai.gpt-6.1-terra" not in closed_ids
+        assert opened_ids[-2:] == [
+            "global.openai.gpt-6.1-terra",
+            "global.openai.gpt-6-luna",
+        ]
 
     def test_create_facilitator_agent_unsupported_model_raises_validation(self):
         manager = _manager()
@@ -273,7 +315,8 @@ class TestModelSelectionValidation:
         manager = _manager()
         manager._agent_integration.build_agent = Mock(
             side_effect=AgentConfigurationError(
-                "mantle disabled", code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED
+                "openai extra missing",
+                code=ErrorCode.AGENT_SDK_UNAVAILABLE,
             )
         )
 
@@ -282,9 +325,21 @@ class TestModelSelectionValidation:
                 [sample_persona, sample_persona_2], {}, principal=OWNER
             )
 
-        assert (
-            exc_info.value.code is ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED
+        # A setup problem, not the administrator's switch
+        assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_SETUP_MISSING
+
+    def test_facilitator_config_error_is_the_setup_error(self):
+        manager = _manager()
+        manager.agent_service.create_facilitator_agent.side_effect = (
+            AgentConfigurationError(
+                "openai extra missing", code=ErrorCode.AGENT_SDK_UNAVAILABLE
+            )
         )
+
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_SETUP_MISSING
+        ):
+            manager._create_facilitator_agent(rounds=3)
 
     def test_create_persona_agents_partial_failure_disposes_created_agents(
         self, sample_persona, sample_persona_2
@@ -301,8 +356,8 @@ class TestModelSelectionValidation:
             side_effect=[
                 mock_agent_1,
                 AgentConfigurationError(
-                    "mantle disabled",
-                    code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    "openai extra missing",
+                    code=ErrorCode.AGENT_SDK_UNAVAILABLE,
                 ),
             ]
         )
@@ -505,30 +560,17 @@ class TestRounds:
 
         Document loading used to sit outside the try block, so on validation
         failure the finally clause's cleanup_agents never ran and resources
-        leaked. A PDF over Gemma4's 3.5MB limit is attached to trigger the
-        size-validation failure.
+        leaked. A document that cannot be attached triggers the failure.
         """
-        from datetime import datetime, timezone
-
-        from src.models.uploaded_file import UploadedFile
-
         files = Mock()
-        files.attachable_file.return_value = UploadedFile.create_new(
-            owner_sub=OWNER.sub,
-            file_type="discussion_document",
-            original_filename="test.pdf",
-            file_size=5 * 1024 * 1024,
-            file_hash="h",
-            mime_type="application/pdf",
-            now=datetime.now(timezone.utc),
-        ).with_path("path/to/test.pdf")
+        files.attachable_file.side_effect = CodedError(
+            "not attachable", code=ErrorCode.FILE_NOT_FOUND
+        )
         manager = _manager(file_attachments=files)
         agents = [Mock(spec=PersonaAgent), Mock(spec=PersonaAgent)]
         facilitator = Mock(spec=FacilitatorAgent)
 
-        with raises_code(
-            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE
-        ):
+        with raises_code(AgentDiscussionManagerError, ErrorCode.FILE_NOT_FOUND):
             _run_rounds(
                 manager,
                 [sample_persona, sample_persona_2],
@@ -536,7 +578,6 @@ class TestRounds:
                 agents,
                 facilitator,
                 document_ids=["doc-1"],
-                persona_models={sample_persona.id: "google.gemma-4-31b"},
             )
 
         for agent in agents:
@@ -832,6 +873,7 @@ def u6_manager(u6_world):
         participants=u6_world.participants,
         resource_lookup=u6_world.lookup,
         ai_service=ai,
+        persona_model_policy=Mock(gpt_allowed=Mock(return_value=False)),
     )
     manager.created_agents = created  # type: ignore[attr-defined]
     return manager

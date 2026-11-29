@@ -37,6 +37,10 @@ from .components.advanced_generation_policy import (
 )
 from .components.data_agent_policy import DataAgentPolicy
 from .components.department_directory import DepartmentDirectory
+from .components.persona_model_policy import (
+    PersonaModelPolicy,
+    PersonaModelSectionView,
+)
 from .components.owner_directory import OwnerDirectory
 from .components.sharing_runtime import sharing_parts_from
 from .shared.asset_scope import scope_dialog, scope_labels
@@ -81,8 +85,8 @@ class SettingsManager:
             departments: The per-task department copy (scope choices).
             binding_store: Persona bindings, removed with a deleted knowledge
                 base (the singleton on first use when omitted).
-            settings_store: The advanced generation setting (the
-                singleton on first use when omitted).
+            settings_store: The advanced generation and GPT model settings
+                (the singleton on first use when omitted).
             owners: The owner-name copy, for "who saved last".
             clock: The time written as ``updated_at``.
         """
@@ -202,6 +206,89 @@ class SettingsManager:
             audience_mode=setting.audience_mode,
             department_count=len(setting.department_groups),
             allow_detailed_analysis=setting.allow_detailed_analysis,
+        )
+        return view.update(updated_by_name=self._owner_label(setting.updated_by))
+
+    # --- Persona model (GPT) section ---
+
+    @property
+    def _model_policy(self) -> PersonaModelPolicy:
+        if self._settings_store is None:
+            self._settings_store = service_factory.get_app_settings_store()
+        return PersonaModelPolicy(self._settings_store)
+
+    @staticmethod
+    def is_persona_models_section_offered() -> bool:
+        """Whether the settings screen shows the GPT model section.
+
+        False where GPT cannot be offered (the closed network Stage, the jp scope).
+        """
+        return PersonaModelPolicy.feature_enabled()
+
+    @classmethod
+    def _require_persona_models_offered(cls) -> None:
+        if not cls.is_persona_models_section_offered():
+            raise SettingsManagerError(
+                "GPT models cannot be offered in this environment",
+                code=ErrorCode.SETTINGS_NOT_FOUND,
+            )
+
+    def persona_models_section(self, principal: Principal) -> PersonaModelSectionView:
+        """The GPT model section of the settings screen.
+
+        Raises:
+            CodedError: ``SETTINGS_NOT_FOUND`` without ``settings:manage``
+                (nothing is read).
+            SettingsManagerError: ``SETTINGS_NOT_FOUND`` where GPT cannot be
+                offered (nothing is read), or the setting could not be read.
+        """
+        self._require_manage(principal)
+        self._require_persona_models_offered()
+        try:
+            view = self._model_policy.section_view()
+        except AppSettingsStoreError as e:
+            raise SettingsManagerError("setting unreadable", code=e.code) from e
+        return view.update(updated_by_name=self._owner_label(view.setting.updated_by))
+
+    def save_persona_models_setting(
+        self, principal: Principal, form: Mapping[str, Any]
+    ) -> PersonaModelSectionView:
+        """Save the GPT model section on the version it was read at.
+
+        Args:
+            principal: The administrator.
+            form: ``allow_gpt`` and ``version`` as sent.
+
+        Raises:
+            AccessDeniedError: ``ACCESS_DENIED`` without ``settings:manage``
+                (nothing is read or written).
+            SettingsManagerError: ``SETTINGS_NOT_FOUND`` where GPT cannot be
+                offered (nothing is read or written), ``REQUEST_INVALID``,
+                ``SETTINGS_VERSION_CONFLICT`` (the latest section in
+                ``context["section"]``) or a failed DynamoDB call.
+        """
+        AccessPolicy.require(principal, Permission.SETTINGS_MANAGE, resource_type=_KB)
+        self._require_persona_models_offered()
+        try:
+            view = self._model_policy.save_setting(
+                principal, form, now=self._clock(), error_type=SettingsManagerError
+            )
+        except SettingsManagerError as e:
+            if e.code is ErrorCode.SETTINGS_VERSION_CONFLICT:
+                log_event(
+                    "settings.persona_models_conflict",
+                    actor_sub=principal.sub,
+                    sent_version=_int_or_none(form.get("version")),
+                )
+            raise
+        except AppSettingsStoreError as e:
+            raise SettingsManagerError("setting not saved", code=e.code) from e
+        setting = view.setting
+        log_event(
+            "settings.persona_models_changed",
+            actor_sub=principal.sub,
+            version=setting.version,
+            allow_gpt=setting.allow_gpt,
         )
         return view.update(updated_by_name=self._owner_label(setting.updated_by))
 

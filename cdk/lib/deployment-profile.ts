@@ -60,6 +60,12 @@ export interface ResolvedProfile {
   readonly modelIds: Readonly<ModelIds>;
   /** Only the model IDs given explicitly in parameters (BedrockArns adds permission to call them). */
   readonly explicitModelIds: Readonly<Partial<ModelIds>>;
+  /**
+   * Whether this Stage can offer the GPT models (ENABLE_ADDITIONAL_PERSONA_MODELS). True only for
+   * the public Stage with the global scope: GPT has no jp inference profile, and the closed Stage
+   * keeps them off. Whether users may choose them is the administrator's switch in the app.
+   */
+  readonly additionalPersonaModelsOffered: boolean;
 }
 
 /** The three model IDs passed to the task (named as in AppParameter). */
@@ -93,13 +99,12 @@ export const SCOPE_DEFAULTS: Readonly<Record<InferenceScope, Readonly<ModelIds>>
 });
 
 /**
- * IDs of the additional models (called in a US region through Bedrock Mantle). Same as the
- * requires_mantle models in ModelRegistry. They cannot be given explicitly under jp either.
+ * IDs of the GPT models (global inference profiles on bedrock-runtime). Same as the
+ * requires_admin_opt_in models in ModelRegistry. They cannot be given explicitly under jp.
  */
 export const ADDITIONAL_MODEL_IDS: readonly string[] = Object.freeze([
-  'openai.gpt-5.6-terra',
-  'openai.gpt-5.6-luna',
-  'google.gemma-4-31b',
+  'global.openai.gpt-6.1-terra',
+  'global.openai.gpt-6-luna',
 ]);
 
 /** Regions that can call the domestic inference profiles (a jp Stack must be in one of them). */
@@ -112,8 +117,6 @@ export interface DeploymentProfileInput {
   region: string;
   closed?: ClosedStageParameters;
   enableMcpGateway?: boolean;
-  /** Additional (Mantle) models. Cannot be true in closed. */
-  enableAdditionalPersonaModels?: boolean;
   /** Runtime ARN of the Data Agent. Cannot be given in closed. */
   dataAgentRuntimeArn?: string;
   /** Inference scope (context inferenceScope or AppParameter.inferenceScope). global when omitted. */
@@ -151,6 +154,7 @@ export const PUBLIC_PROFILE: ResolvedProfile = Object.freeze({
   inferenceScope: 'global',
   modelIds: SCOPE_DEFAULTS.global,
   explicitModelIds: Object.freeze({}),
+  additionalPersonaModelsOffered: true,
 });
 
 const MCP_GATEWAY_ERROR =
@@ -171,17 +175,17 @@ export function resolveDeploymentProfile(input: DeploymentProfileInput): Resolve
   }
   const inferenceScope = resolveInferenceScope(input.inferenceScope, region);
   if (deploymentMode === 'public') {
-    if (inferenceScope === 'jp' && input.enableAdditionalPersonaModels) {
-      throw new Error(
-        'inferenceScope=jp では enableAdditionalPersonaModels を使えない' +
-          '（追加のモデルは Bedrock Mantle 経由で米国のリージョンを呼ぶ）',
-      );
-    }
     const inference = resolveInference(input, inferenceScope);
     if (inferenceScope === 'global' && Object.keys(inference.explicitModelIds).length === 0) {
       return PUBLIC_PROFILE;
     }
-    return { deploymentMode: 'public', authMode: 'oidc', createCognitoDomain: true, ...inference };
+    return {
+      deploymentMode: 'public',
+      authMode: 'oidc',
+      createCognitoDomain: true,
+      ...inference,
+      additionalPersonaModelsOffered: inferenceScope === 'global',
+    };
   }
   if (!closed) {
     throw new Error(
@@ -189,7 +193,7 @@ export function resolveDeploymentProfile(input: DeploymentProfileInput): Resolve
     );
   }
   const closedNetwork = validateClosedParameters(closed, region);
-  // Run the closed-feature check (rejects additional models) first; the jp additional-model ID check comes after
+  // Run the closed-feature check first; the jp GPT model ID check comes after
   const closedFeatureEnvironment = resolveClosedFeatures(input, closed);
   return {
     deploymentMode: 'closed',
@@ -199,6 +203,8 @@ export function resolveDeploymentProfile(input: DeploymentProfileInput): Resolve
     closedNetwork,
     closedFeatureEnvironment,
     ...resolveInference(input, inferenceScope),
+    // The closed Stage keeps the GPT models off
+    additionalPersonaModelsOffered: false,
   };
 }
 
@@ -222,7 +228,7 @@ function resolveInferenceScope(value: string | undefined, region: string): Infer
 
 /**
  * The three model IDs: an explicit (non-blank) value is used as is, an omitted
- * one is the scope's default. Under jp, an explicit additional (Mantle) model ID is an error.
+ * one is the scope's default. Under jp, an explicit GPT model ID is an error.
  */
 function resolveInference(
   input: DeploymentProfileInput,
@@ -237,7 +243,7 @@ function resolveInference(
     if (inferenceScope === 'jp' && ADDITIONAL_MODEL_IDS.includes(value)) {
       throw new Error(
         `inferenceScope=jp では ${name} に "${value}" を使えない` +
-          '（追加のモデルは Bedrock Mantle 経由で米国のリージョンを呼ぶ）',
+          '（GPT モデルには国内の推論プロファイルがない）',
       );
     }
     explicit[name] = value;
@@ -253,18 +259,13 @@ function resolveInference(
  * The per-feature values of the closed task, and the file delivery
  * mode `ASSET_DELIVERY=proxy`.
  *
- * Throws when the closed Stage is given a feature that needs the internet (additional models,
- * the data agent) or a Nemotron key the app cannot use.
+ * Throws when the closed Stage is given a feature that needs the internet (the data agent)
+ * or a Nemotron key the app cannot use.
  */
 function resolveClosedFeatures(
   input: DeploymentProfileInput,
   closed: ClosedStageParameters,
 ): Readonly<Record<string, string>> {
-  if (input.enableAdditionalPersonaModels) {
-    throw new Error(
-      '閉域構成では enableAdditionalPersonaModels を使えない（追加のモデルは Bedrock Mantle 経由でインターネットに出る）',
-    );
-  }
   if (input.dataAgentRuntimeArn) {
     throw new Error('閉域構成では dataAgentRuntimeArn を使えない（データ分析エージェントは閉域で止める）');
   }

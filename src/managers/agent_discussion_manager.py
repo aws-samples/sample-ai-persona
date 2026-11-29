@@ -38,7 +38,9 @@ from ..models.authz import (
 )
 from ..models.discussion import Discussion, DocumentRef
 from ..models.errors import CodedError, ErrorCode, ParticipantNotFoundError
+from ..config import config
 from ..models.message import Message
+from ..models.model_registry import ModelSpec, list_selectable_models
 from ..models.persona import Persona
 from ..models.insight_category import InsightCategory
 from ..prompts.discussion_interview_prompts import build_persona_system_prompt
@@ -57,6 +59,7 @@ from .components.discussion_records import DiscussionRecords
 from .components.file_attachments import FileAttachments
 from .components.participant_reader import ParticipantReader
 from .components.persona_agent_integration import PersonaAgentIntegration
+from .components.persona_model_policy import PersonaModelPolicy
 from .components.resource_lookup import ResourceLookup
 from .components.sharing_runtime import (
     AccessParts,
@@ -66,8 +69,6 @@ from .components.sharing_runtime import (
 )
 from .shared.agent_cleanup import dispose_agents
 from .shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
     validate_model_selection,
 )
 
@@ -124,6 +125,7 @@ class AgentDiscussionManager:
         participants: Optional[ParticipantReader] = None,
         resource_lookup: Optional[ResourceLookup] = None,
         ai_service: Any = None,
+        persona_model_policy: Optional[PersonaModelPolicy] = None,
     ):
         """
         Initialize agent discussion manager.
@@ -140,6 +142,8 @@ class AgentDiscussionManager:
             participants: The per-task ``ParticipantReader``
             resource_lookup: Usage scopes of organization assets
             ai_service: Extracts insights (the singleton when omitted)
+            persona_model_policy: Whether the GPT models may be chosen (built on
+                the settings store singleton on first use when omitted)
         """
         self.logger = logging.getLogger(__name__)
         self.agent_service = agent_service or service_factory.get_agent_service()
@@ -161,6 +165,21 @@ class AgentDiscussionManager:
         self._records = discussion_records
         self._reader = participants
         self._ai_service = ai_service
+        self._model_policy = persona_model_policy
+
+    @property
+    def _persona_model_policy(self) -> PersonaModelPolicy:
+        if self._model_policy is None:
+            self._model_policy = PersonaModelPolicy(
+                service_factory.get_app_settings_store()
+            )
+        return self._model_policy
+
+    def selectable_models(self) -> List[ModelSpec]:
+        """The models the setup screen offers (GPT only when the administrator allows it)."""
+        return list_selectable_models(
+            self._persona_model_policy.gpt_allowed(), config.INFERENCE_SCOPE
+        )
 
     @property
     def _file_attachments(self) -> FileAttachments:
@@ -269,9 +288,9 @@ class AgentDiscussionManager:
                 self.logger.info(f"Created persona agent: {persona.name}")
 
             except AgentConfigurationError as e:
-                # Configuration shortfalls such as disabled additional persona base models are not
+                # Configuration shortfalls such as a missing OpenAI SDK extra for the GPT models are not
                 # swallowed as an individual persona failure; they are reported immediately as
-                # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED (CONFIG).
+                # DISCUSSION_MODEL_SETUP_MISSING (CONFIG).
                 self.logger.error(
                     f"Configuration error creating agent for persona {persona.name}: "
                     f"{type(e).__name__}"
@@ -279,7 +298,7 @@ class AgentDiscussionManager:
                 self._cleanup_agents(persona_agents)
                 raise AgentDiscussionManagerError(
                     f"model configuration error ({type(e).__name__})",
-                    code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
                 ) from e
             except AgentInitializationError as e:
                 self.logger.error(
@@ -349,7 +368,7 @@ class AgentDiscussionManager:
             self.logger.error("Facilitator model configuration error", exc_info=True)
             raise AgentDiscussionManagerError(
                 f"facilitator model configuration error ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+                code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
             ) from e
         except Exception as e:
             self.logger.error("Failed to create facilitator agent", exc_info=True)
@@ -367,6 +386,7 @@ class AgentDiscussionManager:
             AgentDiscussionManagerError,
             ErrorCode.DISCUSSION_MODEL_UNSUPPORTED,
             ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=self._persona_model_policy.gpt_allowed,
         )
 
     # ==========================================================================
@@ -383,7 +403,6 @@ class AgentDiscussionManager:
         *,
         streaming: bool,
         document_ids: Optional[List[str]] = None,
-        persona_models: Optional[Dict[str, str]] = None,
     ) -> Generator[_Event, None, None]:
         """Run the rounds; always disposes the agents.
 
@@ -399,7 +418,7 @@ class AgentDiscussionManager:
             )
             documents, document_context, document_contents = (
                 self._load_and_attach_documents(
-                    document_ids, persona_agents, persona_models, principal=principal
+                    document_ids, persona_agents, principal=principal
                 )
             )
             yield ("documents", documents)
@@ -582,7 +601,6 @@ class AgentDiscussionManager:
         self,
         document_ids: Optional[List[str]],
         persona_agents: List[PersonaAgent],
-        persona_models: Optional[Dict[str, str]] = None,
         *,
         principal: Optional[Principal] = None,
     ) -> tuple:
@@ -626,19 +644,6 @@ class AgentDiscussionManager:
             metadata = load_documents_metadata(document_ids, read_file)
 
             if metadata:
-                # Apply the attachment size validation to the environment default model too (Mantle-family such as Gemma4)
-                effective_persona_models = resolve_effective_persona_models(
-                    (agent.get_persona_id() for agent in persona_agents),
-                    persona_models,
-                )
-                total_size = sum(doc.get("file_size", 0) for doc in metadata)
-                validate_document_size_for_models(
-                    total_size,
-                    effective_persona_models,
-                    AgentDiscussionManagerError,
-                    ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-                )
-
                 document_context = build_document_context(metadata)
                 documents = [DocumentRef.from_dict(doc) for doc in metadata]
                 s3_service = service_factory.get_optional_s3_service()
@@ -1002,7 +1007,6 @@ class AgentDiscussionManager:
             facilitator,
             streaming=True,
             document_ids=document_ids,
-            persona_models=persona_models,
         ):
             if kind == "documents":
                 documents = data
@@ -1089,7 +1093,6 @@ class AgentDiscussionManager:
             facilitator,
             streaming=False,
             document_ids=document_ids,
-            persona_models=persona_models,
         ):
             if kind == "documents":
                 documents = data

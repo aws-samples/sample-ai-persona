@@ -1,12 +1,10 @@
 """Shared utilities for model selection validation.
 
 Used by AgentDiscussionManager and InterviewManager: check that the selected
-model_id is available, fill personas without a selection with the
-environment default model, and check that the total document size stays
-within the selected model's limit.
+model_id is available.
 """
 
-from typing import Callable, Dict, Iterable, Mapping, Optional, Type
+from typing import Callable, Mapping, Optional, Type
 
 from ...config import config
 from ...models.errors import CodedError, ErrorCode
@@ -37,23 +35,27 @@ def validate_model_selection(
         model_id: f"unsupported model_id {model_id!r} for {identifier!r}"
     ),
     disabled_message: Callable[[str], str] = (
-        lambda model_id: f"model {model_id!r} requires Mantle but "
-        "ENABLE_ADDITIONAL_PERSONA_MODELS is disabled"
+        lambda model_id: f"model {model_id!r} needs the administrator's opt-in, "
+        "which is off"
     ),
+    *,
+    gpt_allowed: Callable[[], bool],
 ) -> None:
     """Check that the selected model_ids are available.
 
-    An unsupported model_id raises ``unsupported_code``; an additional-persona
-    base model while ENABLE_ADDITIONAL_PERSONA_MODELS is off raises
-    ``disabled_code``.
+    An unsupported model_id raises ``unsupported_code``; a model that needs the
+    administrator's opt-in (the GPT models) while it is off raises ``disabled_code``.
 
     Args:
         model_ids: {identifier: model_id} map to check (None means the default model; skipped).
         error_cls: Exception class to raise (the caller's domain exception).
         unsupported_code: ErrorCode for an unsupported model_id.
-        disabled_code: ErrorCode when additional-persona base models are disabled.
+        disabled_code: ErrorCode when the GPT models are not allowed.
         unsupported_message: (identifier, model_id) -> log message.
         disabled_message: model_id -> log message.
+        gpt_allowed: Whether the administrator allows the GPT models. Called only
+            when an opt-in model is chosen, so Claude-only selections never read
+            the setting.
     """
     if not model_ids:
         return
@@ -65,79 +67,44 @@ def validate_model_selection(
                 unsupported_message(identifier, model_id),
                 code=unsupported_code,
             )
-        spec = _called_spec(model_id)
-        if spec.requires_mantle and not config.ENABLE_ADDITIONAL_PERSONA_MODELS:
-            raise error_cls(
-                disabled_message(model_id),
-                code=disabled_code,
-            )
+    ensure_opt_in_allowed(
+        model_ids,
+        error_cls,
+        disabled_code,
+        disabled_message=disabled_message,
+        gpt_allowed=gpt_allowed,
+    )
 
 
-def resolve_effective_persona_models(
-    persona_ids: Iterable[str],
-    persona_models: Optional[Mapping[str, Optional[str]]],
-) -> Dict[str, str]:
-    """Fill personas without a selection with config.AGENT_MODEL_ID (the environment default).
-
-    The environment default may be set to a Mantle-family model such as Gemma4,
-    so attachment type/size checks must cover the model actually called, not only
-    explicitly chosen ones (skipping the check when persona_models is None would
-    let a Mantle-family default bypass the size and type limits).
-
-    Args:
-        persona_ids: Target persona IDs (discussion passes persona_agent; interview
-            converts session.participants to a persona_id list).
-        persona_models: persona_id -> model_id map (default model if omitted).
-
-    Returns:
-        A copy of persona_models with the missing persona_ids filled in. Other
-        keys in persona_models are kept so explicit choices are never dropped.
-    """
-    resolved: Dict[str, str] = dict(persona_models or {})  # type: ignore[arg-type]
-    for persona_id in persona_ids:
-        if not resolved.get(persona_id):
-            resolved[persona_id] = config.AGENT_MODEL_ID
-    return resolved
-
-
-def validate_document_size_for_models(
-    total_size: int,
-    persona_models: Optional[Mapping[str, Optional[str]]],
+def ensure_opt_in_allowed(
+    model_ids: Optional[Mapping[str, Optional[str]]],
     error_cls: Type[CodedError],
-    too_large_code: ErrorCode,
-    message: Callable[[str, int, int], str] = (
-        lambda model_id, total, effective_max: (
-            f"document total size {total} exceeds model {model_id!r} "
-            f"limit (effective max {effective_max})"
-        )
+    disabled_code: ErrorCode,
+    disabled_message: Callable[[str], str] = (
+        lambda model_id: f"model {model_id!r} needs the administrator's opt-in, "
+        "which is off"
     ),
+    *,
+    gpt_allowed: Callable[[], bool],
 ) -> None:
-    """Check the total document size against the selected model's max_request_bytes (Gemma4 etc.).
+    """Stop when a model that needs the administrator's opt-in is chosen while it is off.
 
-    The limit is the effective one after allowing for base64 overhead (about 4/3).
+    Unlike :func:`validate_model_selection` this does not refuse unknown IDs, so it
+    can be run again on a stored selection (an unknown stored ID is called as the
+    environment default).
 
     Args:
-        total_size: Total document size in bytes (how it is summed is up to the
-            caller: discussion counts new attachments only, interview adds the
-            session's existing ones).
-        persona_models: {persona_id: model_id} map to check.
+        model_ids: {identifier: model_id} map to check (None is skipped).
         error_cls: Exception class to raise (the caller's domain exception).
-        too_large_code: ErrorCode when the size is exceeded.
-        message: (model_id, total_size, effective_max) -> log message.
+        disabled_code: ErrorCode when the GPT models are not allowed.
+        disabled_message: model_id -> log message.
+        gpt_allowed: Whether the administrator allows the GPT models. Called only
+            when an opt-in model is chosen.
     """
-    if not persona_models or total_size == 0:
+    if not model_ids:
         return
-
-    for model_id in set(persona_models.values()):
-        if model_id is None:
+    for model_id in model_ids.values():
+        if not model_id:
             continue
-        spec = _called_spec(model_id)
-        if spec.max_request_bytes is None:
-            continue
-        effective_max = int(spec.max_request_bytes * 3 / 4)
-        if total_size > effective_max:
-            raise error_cls(
-                message(model_id, total_size, effective_max),
-                code=too_large_code,
-                context={"max_size_mb": spec.max_request_bytes / (1024 * 1024)},
-            )
+        if _called_spec(model_id).requires_admin_opt_in and not gpt_allowed():
+            raise error_cls(disabled_message(model_id), code=disabled_code)

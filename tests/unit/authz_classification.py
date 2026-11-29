@@ -169,6 +169,8 @@ CLASSIFICATION: dict[str, Entry] = {
     # private; only the two methods the Router calls remain
     "AgentDiscussionManager.run_agent_discussion_streaming": CHECKS,  # ai:execute
     "AgentDiscussionManager.run_agent_discussion_full": CHECKS,  # ai:execute
+    # The model list (the administrator's GPT switch, no user data)
+    "AgentDiscussionManager.selectable_models": NO_USER_DATA,
     # auth_manager.py: login itself; does not handle user resources
     "AuthManager.mode": NO_USER_DATA,
     "AuthManager.secure_cookies": NO_USER_DATA,
@@ -318,6 +320,11 @@ CLASSIFICATION: dict[str, Entry] = {
     "AdvancedPersonaGenerationManager.detailed_analysis_offered": CHECKS,  # detailed analysis offered
     "SettingsManager.advanced_generation_section": CHECKS,
     "SettingsManager.save_advanced_generation_setting": CHECKS,
+    # Environment fact only (ENABLE_ADDITIONAL_PERSONA_MODELS)
+    "SettingsManager.is_persona_models_section_offered": NO_USER_DATA,
+    # GET returns 404 without settings:manage; save returns 403
+    "SettingsManager.persona_models_section": CHECKS,
+    "SettingsManager.save_persona_models_setting": CHECKS,
     # survey_analysis_manager.py: CSV and cache only after the check
     "SurveyAnalysisManager.result_cache": NO_USER_DATA,  # returns the cache object only
     "SurveyAnalysisManager.get_visual_analysis": CHECKS,  # ensure_readable

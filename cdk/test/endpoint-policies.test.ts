@@ -180,15 +180,18 @@ describe('endpointPolicyStatements: Bedrock 系の推論のリソースは Bedro
 });
 
 describe('一覧の API の定数（BR1.3）', () => {
-  test('TASK_LIST_ACTIONS は、公開構成のタスクロールの Resource * の文の Action と同じもの', () => {
+  test('TASK_LIST_ACTIONS と GPT モデルの Bearer トークンが、公開構成のタスクロールの Resource * の文の Action', () => {
     const { App } = synthPublic().templates;
     const statements = Object.values(App.findResources('AWS::IAM::Policy'))
       .filter((p) => JSON.stringify(p.Properties.Roles).includes('TaskRole'))
       .flatMap((p) => p.Properties.PolicyDocument.Statement as any[]);
     const wildcard = statements.filter((st) => st.Resource === '*' && asArray(st.Action).includes('dynamodb:ListTables'));
     expect(wildcard).toHaveLength(1);
-    // CDK reorders the template's Action (minimizePolicies). The snapshot pins the order
-    expect(asArray(wildcard[0].Action)).toEqual([...TASK_LIST_ACTIONS].sort());
+    // CDK reorders the template's Action (minimizePolicies) and merges the GPT models'
+    // CallWithBearerToken (public global only) into the same statement. The snapshot pins the order
+    expect(asArray(wildcard[0].Action)).toEqual(
+      [...TASK_LIST_ACTIONS, 'bedrock:CallWithBearerToken'].sort(),
+    );
   });
 
   test('実行ロールの一覧の API は ecr:GetAuthorizationToken だけ', () => {

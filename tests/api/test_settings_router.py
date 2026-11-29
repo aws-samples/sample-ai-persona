@@ -610,3 +610,106 @@ def test_the_section_save_needs_the_csrf_header(test_app):
         response = no_header.post(_SECTION, data={"version": "0"})
 
     assert response.status_code == 403
+
+
+# =============================================================================
+# the GPT model section
+# =============================================================================
+
+_GPT_SECTION = "/settings/persona-models"
+
+
+@pytest.fixture
+def gpt(aw, monkeypatch):
+    """The GPT section on a mocked AppSettings store (version 4 saved, off)."""
+    from unittest.mock import Mock
+
+    from src.config import config
+    from src.services.stores.app_settings_store import AppSettingsStore
+
+    monkeypatch.setattr(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", True)
+    store = Mock(spec=AppSettingsStore)
+    store.get.return_value = {
+        "version": 4,
+        "allow_gpt": False,
+        "updated_by": ADMIN_USER.sub,
+        "updated_at": "2026-11-27T09:00:00+00:00",
+    }
+    store.put_if_version.return_value = 5
+    aw.settings._settings_store = store
+    aw.settings._owners = Mock(label=Mock(return_value="管理 太郎"))
+    return store
+
+
+def _save_gpt(client, **form):
+    data = {"allow_gpt": "true", "version": "4"}
+    data.update(form)
+    return client.post(_GPT_SECTION, data=data, headers=HTMX)
+
+
+class TestPersonaModelsSection:
+    def test_the_settings_page_loads_the_section(self, aw, gpt, client):
+        html = client.get("/settings/").text
+        assert f'hx-get="{_GPT_SECTION}"' in html
+        assert "persona-models-settings-title" in html
+
+    def test_admin_gets_the_section(self, aw, gpt, client):
+        response = client.get(_GPT_SECTION)
+
+        html = response.text
+        assert response.status_code == 200
+        assert 'name="version" value="4"' in html
+        assert 'role="switch"' in html and 'aria-checked="false"' in html
+        assert "管理 太郎" in html
+
+    def test_admin_saves_and_gets_a_toast(self, aw, gpt, client):
+        response = _save_gpt(client)
+
+        assert response.status_code == 200
+        assert 'name="version" value="5"' in response.text
+        assert 'aria-checked="true"' in response.text
+        assert "showToast" in response.headers["HX-Trigger"]
+        args = gpt.put_if_version.call_args.args
+        assert args[0] == "persona_models"
+        assert args[1]["allow_gpt"] is True
+        assert args[2] == 4
+
+    def test_a_lost_version_shows_the_latest_with_409(self, aw, gpt, client):
+        from src.services.stores.app_settings_store import SettingsVersionConflict
+
+        gpt.put_if_version.side_effect = SettingsVersionConflict("lost")
+
+        response = _save_gpt(client, version="3")
+
+        assert response.status_code == 409
+        assert 'data-testid="persona-models-conflict"' in response.text
+        assert 'name="version" value="4"' in response.text
+
+    def test_a_bad_version_is_400_in_the_section(self, aw, gpt, client):
+        response = _save_gpt(client, version="x")
+
+        assert response.status_code == 400
+        assert 'data-testid="persona-models-error"' in response.text
+        gpt.put_if_version.assert_not_called()
+
+    def test_member_gets_404_and_403(self, aw, gpt, client):
+        ME.login(client)
+
+        assert client.get(_GPT_SECTION).status_code == 404
+        assert _save_gpt(client).status_code == 403
+        gpt.get.assert_not_called()
+        gpt.put_if_version.assert_not_called()
+
+    def test_where_gpt_cannot_be_offered_there_is_no_section(
+        self, aw, gpt, client, monkeypatch
+    ):
+        from src.config import config
+
+        monkeypatch.setattr(config, "ENABLE_ADDITIONAL_PERSONA_MODELS", False)
+
+        html = client.get("/settings/").text
+        assert f'hx-get="{_GPT_SECTION}"' not in html
+        assert client.get(_GPT_SECTION).status_code == 404
+        assert _save_gpt(client).status_code == 404
+        gpt.get.assert_not_called()
+        gpt.put_if_version.assert_not_called()
