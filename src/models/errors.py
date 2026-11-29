@@ -660,6 +660,13 @@ class ErrorCode(StrEnum):
         "discussion_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
+    # The selected model cannot be set up in this environment (the OpenAI SDK
+    # extra for the GPT models is not installed). Choosing another model or
+    # asking the operator fixes it; the administrator's switch does not.
+    DISCUSSION_MODEL_SETUP_MISSING = (
+        "discussion_model_setup_missing",
+        ErrorKind.CONFIG,
+    )
 
     # --- Discussion reports ---
     REPORT_NOT_FOUND = ("report_not_found", ErrorKind.NOT_FOUND)
@@ -775,6 +782,12 @@ class ErrorCode(StrEnum):
         "interview_model_additional_models_disabled",
         ErrorKind.CONFIG,
     )
+    # The selected model cannot be set up in this environment (the OpenAI SDK
+    # extra for the GPT models is not installed).
+    INTERVIEW_MODEL_SETUP_MISSING = (
+        "interview_model_setup_missing",
+        ErrorKind.CONFIG,
+    )
 
     # --- Service layer (agent/AI/database/storage infrastructure) ---
     # These codes are for CodedError compliance in the Service layer. The
@@ -783,14 +796,6 @@ class ErrorCode(StrEnum):
     # resolve to user-facing wording; they exist so no CodedError subclass in
     # this codebase is raised without a code.
     AGENT_SDK_UNAVAILABLE = ("agent_sdk_unavailable", ErrorKind.CONFIG)
-    # A GPT model could not be set up for lack of configuration (the OpenAI SDK
-    # extra is not installed). The Manager converts it to
-    # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED /
-    # INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED.
-    AGENT_MODEL_ADDITIONAL_MODELS_DISABLED = (
-        "agent_model_additional_models_disabled",
-        ErrorKind.CONFIG,
-    )
     AGENT_INITIALIZATION_FAILED = (
         "agent_initialization_failed",
         ErrorKind.TRANSIENT,

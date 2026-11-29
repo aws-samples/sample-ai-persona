@@ -10,6 +10,7 @@ from src.models.errors import CodedError, ErrorCode
 from src.managers.agent_discussion_manager import AgentDiscussionManagerError
 from src.managers.interview_manager import InterviewValidationError
 from src.managers.shared.model_validation import (
+    ensure_opt_in_allowed,
     validate_model_selection,
 )
 from tests.error_helpers import raises_code
@@ -142,3 +143,41 @@ class TestValidateModelSelectionByScope:
             {"p1": "global.anthropic.claude-haiku-5-5", "p2": None}, gpt_allowed=allowed
         )
         assert calls == []
+
+
+class TestEnsureOptInAllowed:
+    """The check run again on a stored selection (every interview send)."""
+
+    @pytest.fixture(autouse=True)
+    def global_scope(self, monkeypatch):
+        from src.config import config
+
+        monkeypatch.setattr(config, "INFERENCE_SCOPE", "global")
+        monkeypatch.setattr(
+            config, "AGENT_MODEL_ID", "global.anthropic.claude-haiku-5-5"
+        )
+
+    def _check(self, model_ids, allowed):
+        ensure_opt_in_allowed(
+            model_ids,
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=lambda: allowed,
+        )
+
+    def test_gpt_while_off_is_refused(self):
+        with raises_code(
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+        ):
+            self._check({"p1": LUNA}, allowed=False)
+
+    def test_gpt_while_on_passes(self):
+        self._check({"p1": TERRA}, allowed=True)
+
+    def test_unknown_stored_id_is_not_refused(self):
+        """A retired stored ID is called as the environment default, so it is let through."""
+        self._check({"p1": "openai.gpt-5.6-terra", "p2": None}, allowed=False)
+
+    def test_nothing_chosen_passes(self):
+        self._check(None, allowed=False)

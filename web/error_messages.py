@@ -444,6 +444,10 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.DISCUSSION_MODEL_UNSUPPORTED: (
         "選択されたモデルは利用できません。設定を確認してください"
     ),
+    ErrorCode.DISCUSSION_MODEL_SETUP_MISSING: (
+        "選択されたモデルは、この環境では使う準備ができていません。"
+        "別のモデルを選ぶか、システムの運用担当者に問い合わせてください"
+    ),
     ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED: (
         "選択された GPT モデルは、いまは使えないように設定されています。"
         "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
@@ -528,6 +532,10 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.INTERVIEW_MODEL_UNSUPPORTED: (
         "選択されたモデルはインタビューで利用できません。設定を確認してください"
     ),
+    ErrorCode.INTERVIEW_MODEL_SETUP_MISSING: (
+        "インタビューで選択されたモデルは、この環境では使う準備ができていません。"
+        "別のモデルを選ぶか、システムの運用担当者に問い合わせてください"
+    ),
     ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED: (
         "インタビューで選択された GPT モデルは、いまは使えないように設定されています。"
         "別のモデルを選ぶか、管理者にシステム設定で GPT モデルを使えるようにするよう依頼してください"
@@ -608,7 +616,6 @@ _CATALOG: dict[ErrorCode, str] = {
     ),
     # --- Service layer (never reached because the Manager layer always converts to its own domain exception) ---
     ErrorCode.AGENT_SDK_UNAVAILABLE: "エージェントSDKが利用できません",
-    ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED: "選択されたモデルはいまは使えません",
     ErrorCode.AGENT_INITIALIZATION_FAILED: "エージェントの初期化に失敗しました",
     ErrorCode.AGENT_COMMUNICATION_FAILED: "エージェントとの通信に失敗しました",
     ErrorCode.AI_BEDROCK_UNAVAILABLE: "Bedrockサービスが利用できません",

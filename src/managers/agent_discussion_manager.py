@@ -290,7 +290,7 @@ class AgentDiscussionManager:
             except AgentConfigurationError as e:
                 # Configuration shortfalls such as a missing OpenAI SDK extra for the GPT models are not
                 # swallowed as an individual persona failure; they are reported immediately as
-                # DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED (CONFIG).
+                # DISCUSSION_MODEL_SETUP_MISSING (CONFIG).
                 self.logger.error(
                     f"Configuration error creating agent for persona {persona.name}: "
                     f"{type(e).__name__}"
@@ -298,7 +298,7 @@ class AgentDiscussionManager:
                 self._cleanup_agents(persona_agents)
                 raise AgentDiscussionManagerError(
                     f"model configuration error ({type(e).__name__})",
-                    code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
                 ) from e
             except AgentInitializationError as e:
                 self.logger.error(
@@ -368,7 +368,7 @@ class AgentDiscussionManager:
             self.logger.error("Facilitator model configuration error", exc_info=True)
             raise AgentDiscussionManagerError(
                 f"facilitator model configuration error ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+                code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
             ) from e
         except Exception as e:
             self.logger.error("Failed to create facilitator agent", exc_info=True)

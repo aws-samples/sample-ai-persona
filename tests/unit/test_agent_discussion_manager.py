@@ -316,7 +316,7 @@ class TestModelSelectionValidation:
         manager._agent_integration.build_agent = Mock(
             side_effect=AgentConfigurationError(
                 "openai extra missing",
-                code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED,
+                code=ErrorCode.AGENT_SDK_UNAVAILABLE,
             )
         )
 
@@ -325,9 +325,21 @@ class TestModelSelectionValidation:
                 [sample_persona, sample_persona_2], {}, principal=OWNER
             )
 
-        assert (
-            exc_info.value.code is ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED
+        # A setup problem, not the administrator's switch
+        assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_SETUP_MISSING
+
+    def test_facilitator_config_error_is_the_setup_error(self):
+        manager = _manager()
+        manager.agent_service.create_facilitator_agent.side_effect = (
+            AgentConfigurationError(
+                "openai extra missing", code=ErrorCode.AGENT_SDK_UNAVAILABLE
+            )
         )
+
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_SETUP_MISSING
+        ):
+            manager._create_facilitator_agent(rounds=3)
 
     def test_create_persona_agents_partial_failure_disposes_created_agents(
         self, sample_persona, sample_persona_2
@@ -345,7 +357,7 @@ class TestModelSelectionValidation:
                 mock_agent_1,
                 AgentConfigurationError(
                     "openai extra missing",
-                    code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    code=ErrorCode.AGENT_SDK_UNAVAILABLE,
                 ),
             ]
         )

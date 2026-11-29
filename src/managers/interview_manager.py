@@ -85,6 +85,7 @@ from .components.sharing_runtime import (
 )
 from .shared.agent_cleanup import dispose_agents
 from .shared.model_validation import (
+    ensure_opt_in_allowed,
     validate_model_selection,
 )
 from .shared.structured_log import log_event
@@ -530,7 +531,9 @@ class InterviewManager:
 
         Raises:
             InterviewSessionNotFoundError: Not the owner's, expired or missing
-            InterviewValidationError: Message or attachment size validation
+            InterviewValidationError: Message validation, or
+                ``INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED`` (a chosen GPT model
+                while the administrator has turned them off)
             CodedError: ``PERSONA_NOT_FOUND`` (a participant is unreadable),
                 ``FILE_NOT_FOUND`` (a new attachment), ``CONCURRENT_UPDATE``
             InterviewAgentError: Every persona failed to reply
@@ -586,6 +589,14 @@ class InterviewManager:
         if session.reply_in_progress(now):
             raise self._conflict(session.id, "a")
         self._participant_reader.ensure_all_readable(principal, session.persona_ids)
+        # The administrator may have turned the GPT models off after the session started,
+        # so the stored choice is checked on every send (the agents may be cached or rebuilt)
+        ensure_opt_in_allowed(
+            session.persona_models,
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=self._persona_model_policy.gpt_allowed,
+        )
 
         new_documents, new_contents = self._read_new_attachments(
             principal, session, document_ids or []
@@ -933,7 +944,7 @@ class InterviewManager:
                 self._dispose(persona_agents)
                 raise InterviewAgentError(
                     f"model configuration error ({type(e).__name__})",
-                    code=ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    code=ErrorCode.INTERVIEW_MODEL_SETUP_MISSING,
                 ) from e
             except (AgentInitializationError, CodedError) as e:
                 self.logger.error(

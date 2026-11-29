@@ -1024,6 +1024,9 @@ export class AppStack extends Stack {
       }));
     }
     if (profile.additionalPersonaModelsOffered) {
+      // Granted even while the administrator's GPT switch is off: whether users may choose
+      // GPT is decided in the app, so it can be turned on without redeploying. The app
+      // refuses GPT calls while the switch is off.
       // GPT models through the OpenAI Responses API on bedrock-runtime. The inference profile and
       // foundation model ARNs are already in inferenceArns (global); these APIs also authorize
       // against this account's default project in the Stack's region

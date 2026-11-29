@@ -993,7 +993,7 @@ class AgentService:
                 error_msg = f"strands-agents[openai] extra is not installed: {e}"
                 self.logger.error(error_msg)
                 raise AgentConfigurationError(
-                    error_msg, code=ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED
+                    error_msg, code=ErrorCode.AGENT_SDK_UNAVAILABLE
                 ) from e
             except Exception as e:
                 error_msg = (

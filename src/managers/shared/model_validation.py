@@ -67,9 +67,44 @@ def validate_model_selection(
                 unsupported_message(identifier, model_id),
                 code=unsupported_code,
             )
-        spec = _called_spec(model_id)
-        if spec.requires_admin_opt_in and not gpt_allowed():
-            raise error_cls(
-                disabled_message(model_id),
-                code=disabled_code,
-            )
+    ensure_opt_in_allowed(
+        model_ids,
+        error_cls,
+        disabled_code,
+        disabled_message=disabled_message,
+        gpt_allowed=gpt_allowed,
+    )
+
+
+def ensure_opt_in_allowed(
+    model_ids: Optional[Mapping[str, Optional[str]]],
+    error_cls: Type[CodedError],
+    disabled_code: ErrorCode,
+    disabled_message: Callable[[str], str] = (
+        lambda model_id: f"model {model_id!r} needs the administrator's opt-in, "
+        "which is off"
+    ),
+    *,
+    gpt_allowed: Callable[[], bool],
+) -> None:
+    """Stop when a model that needs the administrator's opt-in is chosen while it is off.
+
+    Unlike :func:`validate_model_selection` this does not refuse unknown IDs, so it
+    can be run again on a stored selection (an unknown stored ID is called as the
+    environment default).
+
+    Args:
+        model_ids: {identifier: model_id} map to check (None is skipped).
+        error_cls: Exception class to raise (the caller's domain exception).
+        disabled_code: ErrorCode when the GPT models are not allowed.
+        disabled_message: model_id -> log message.
+        gpt_allowed: Whether the administrator allows the GPT models. Called only
+            when an opt-in model is chosen.
+    """
+    if not model_ids:
+        return
+    for model_id in model_ids.values():
+        if not model_id:
+            continue
+        if _called_spec(model_id).requires_admin_opt_in and not gpt_allowed():
+            raise error_cls(disabled_message(model_id), code=disabled_code)

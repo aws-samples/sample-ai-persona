@@ -27,6 +27,7 @@ from src.models.interview_session import InterviewMessage  # noqa: E402
 from src.models.uploaded_file import UploadedFile  # noqa: E402
 from src.services.agent_service import (  # noqa: E402
     AgentCommunicationError,
+    AgentConfigurationError,
     PersonaAgent,
 )
 from src.services.stores.interview_session_store import (  # noqa: E402
@@ -281,6 +282,56 @@ class TestStart:
         assert store.get(session.id).persona_models == {
             "p1": "global.openai.gpt-6-luna"
         }
+
+    @patch("src.managers.shared.model_validation.config")
+    def test_turning_gpt_off_stops_the_next_send(
+        self, mock_config, store, world, clock, agents
+    ):
+        """A session that chose GPT is refused once the administrator turns GPT off."""
+        mock_config.INFERENCE_SCOPE = "global"
+        mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
+        policy = Mock(gpt_allowed=Mock(return_value=True))
+        manager = _manager(store, world, clock, agents, persona_model_policy=policy)
+        session = _start(
+            manager, world, persona_models={"p1": "global.openai.gpt-6.1-terra"}
+        )
+        manager.send_user_message(OWNER, session.id, "質問1")
+        sent = sum(a.respond.call_count for a in agents.made)
+
+        policy.gpt_allowed.return_value = False
+        with raises_code(
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+        ):
+            manager.send_user_message(OWNER, session.id, "質問2")
+        assert sum(a.respond.call_count for a in agents.made) == sent
+
+    @patch("src.managers.shared.model_validation.config")
+    def test_claude_session_never_reads_the_switch_on_send(
+        self, mock_config, store, world, clock, agents
+    ):
+        mock_config.INFERENCE_SCOPE = "global"
+        mock_config.AGENT_MODEL_ID = "global.anthropic.claude-haiku-5-5"
+        policy = Mock(gpt_allowed=Mock(return_value=False))
+        manager = _manager(store, world, clock, agents, persona_model_policy=policy)
+        session = _start(
+            manager, world, persona_models={"p1": "global.anthropic.claude-sonnet-5"}
+        )
+
+        manager.send_user_message(OWNER, session.id, "質問1")
+
+        policy.gpt_allowed.assert_not_called()
+
+    def test_a_setup_problem_is_the_setup_error(self, store, world, clock, agents):
+        """A missing OpenAI extra is reported as a setup problem, not the switch."""
+        manager = _manager(store, world, clock, agents)
+        manager.agent_service.create_persona_agent.side_effect = (
+            AgentConfigurationError(
+                "openai extra missing", code=ErrorCode.AGENT_SDK_UNAVAILABLE
+            )
+        )
+        with raises_code(CodedError, ErrorCode.INTERVIEW_MODEL_SETUP_MISSING):
+            _start(manager, world)
 
     def test_persona_models_are_kept(self, manager, world, store):
         session = _start(

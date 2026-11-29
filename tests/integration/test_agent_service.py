@@ -157,7 +157,7 @@ class TestAgentService:
             with pytest.raises(AgentConfigurationError) as exc_info:
                 agent_service._create_model("global.openai.gpt-6-luna")
 
-        assert exc_info.value.code is ErrorCode.AGENT_MODEL_ADDITIONAL_MODELS_DISABLED
+        assert exc_info.value.code is ErrorCode.AGENT_SDK_UNAVAILABLE
 
     def test_retired_gpt_id_is_called_as_the_default_claude(self):
         """A retired ID (Mantle-era GPT) is unknown and gets the environment default."""

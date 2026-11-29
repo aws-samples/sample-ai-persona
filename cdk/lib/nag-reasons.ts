@@ -54,7 +54,9 @@ export const NAG_REASONS = {
   /** IAM5: Resource::* exceptions (listed in test/iam-wildcards.test.ts). */
   wildcardListApis:
     'リソースを指定できない API だけを * にしている（一覧の API、ECR の認可トークン、' +
-    'GPT モデル用の bedrock:CallWithBearerToken）。一覧は test/iam-wildcards.test.ts で固定する',
+    'GPT モデル用の bedrock:CallWithBearerToken）。一覧は test/iam-wildcards.test.ts で固定する。' +
+    'CallWithBearerToken は公開の Stage で global のとき、管理者が GPT を ON にしていなくても付ける。' +
+    'GPT を使えるかは管理者設定で決め、再デプロイなしで切り替えるため',
   /** IAM5: objects in the upload bucket. */
   bucketObjects:
     'Data スタックのアップロード用バケットの中のオブジェクト（全体か、用途ごとの接頭辞）だけを許す。' +
