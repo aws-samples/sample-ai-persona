@@ -110,6 +110,8 @@ flowchart TB
 | `--image-tag <タグ>` | 前の版に戻す（下の「[前の版に戻す](#前の版に戻す)」） |
 | `--restart-app` | Secrets Manager の秘密の値を書き換えたあとに、タスクを入れ替える |
 
+例（IP 制限を付け、推論を国内に限る）: `./deploy.sh --allowed-ips 203.0.113.0/24,198.51.100.1/32 --inference-scope jp`
+
 ### 方法 B: 手元の端末で `cdk deploy` を実行する
 
 始める前に、次を確かめます。
