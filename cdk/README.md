@@ -76,7 +76,7 @@ flowchart TB
 | `appDesiredCount` | 1 | タスクの台数（1〜10）。自動では増減しない |
 | `containerCpu` / `containerMemory` | `'1024'` / `'4096'` | アプリのタスク 1 台の CPU（ユニット）とメモリ（MiB） |
 | `agentCoreMemoryEventExpiryDays` | 30 | AgentCore Memory のイベントの保持日数 |
-| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限 |
+| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限。IP 制限は `deploy.sh --allowed-ips` でも指定可能 |
 | `enableDatasetAnalysis` | `true` | データセット構造化分析ツール |
 | `enableAdvancedGeneration` | `true` | ペルソナ生成の「高度な生成（ベータ）」オプション。（[高度な生成ガイド](../docs/advanced_generation_guide.md)）。閉域の構成では常時無効 |
 | `dataAgentRuntimeArn` / `dataAgentRegion` | なし | データ分析エージェント連携 |
@@ -106,8 +106,11 @@ flowchart TB
 |---|---|
 | `--region <リージョン>` | 東京（ap-northeast-1）以外にデプロイする（Edge は us-east-1） |
 | `--inference-scope jp` | 推論を国内に限る（下の「[推論の範囲](#推論の範囲inferencescope)」） |
+| `--allowed-ips <CIDR,CIDR>` | CloudFront の WAF で許可する送信元の IPv4 CIDR（カンマ区切り）。指定した場合は `parameters.ts` の `allowedIpAddresses` より優先される。**再デプロイのたびに付与が必要** |
 | `--image-tag <タグ>` | 前の版に戻す（下の「[前の版に戻す](#前の版に戻す)」） |
 | `--restart-app` | Secrets Manager の秘密の値を書き換えたあとに、タスクを入れ替える |
+
+例（IP 制限を付け、推論を国内に限る）: `./deploy.sh --allowed-ips 203.0.113.0/24,198.51.100.1/32 --inference-scope jp`
 
 ### 方法 B: 手元の端末で `cdk deploy` を実行する
 
@@ -215,13 +218,14 @@ CDK を変えたときは、デプロイの前にローカルの検査（`uv run
 
 ```bash
 cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=$(git rev-parse --short HEAD)
+# --allowed-ips でデプロイしている環境では -c allowedIpAddresses=<CIDR,CIDR> も付ける（付けないと IP 制限が消える差分が出る）
 ```
 
 ### 前の版に戻す
 
 戻すのは **アプリのイメージだけ** です。CDK は今のコミットのまま、ECR にある前のイメージのタグを渡します。
 
-- **方法 A**: `./deploy.sh --image-tag <前のタグ>`
+- **方法 A**: `./deploy.sh --image-tag <前のタグ>`（`--allowed-ips` や `--inference-scope` でデプロイしている環境では同じ引数も付ける。付けないと IP 制限が外れ、推論の範囲が戻る）
 - **方法 B**: ステップ 4 だけを `-c imageTag=<前のタグ>` で実行します
 
 注意:

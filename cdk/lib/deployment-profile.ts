@@ -487,6 +487,25 @@ function validateResolver(closed: ClosedStageParameters): ResolverSettings | und
 }
 
 /**
+ * Source CIDRs of the CloudFront WAF IP restriction for the public Stage.
+ *
+ * The context `allowedIpAddresses` (comma-separated, passed by deploy.sh --allowed-ips) wins over
+ * `fallback` (parameters.ts). Throws for a value that is not an IPv4 CIDR and for a prefix
+ * length of 0, which would let every address through. A context value with no CIDR in it
+ * (only commas or spaces) also throws, so it cannot silently drop the parameters.ts restriction.
+ */
+export function resolveAllowedIpAddresses(contextValue: unknown, fallback: readonly string[] = []): string[] {
+  const cidrs = parseCidrList(contextValue, [...fallback]);
+  if (contextValue !== undefined && contextValue !== null && cidrs.length === 0) {
+    throw new Error(
+      `allowedIpAddresses に CIDR がない: "${String(contextValue)}"（IPv4 の CIDR をカンマ区切りで 1 つ以上渡す）`,
+    );
+  }
+  requireIpv4Cidrs('allowedIpAddresses', cidrs, { rejectZeroPrefix: true });
+  return cidrs;
+}
+
+/**
  * Throws, naming the parameter, for the first value that is not an IPv4 CIDR (and, with
  * `rejectZeroPrefix`, for a prefix length of 0, which accepts every address).
  */

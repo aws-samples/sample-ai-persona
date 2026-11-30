@@ -24,6 +24,10 @@
 #                      Inference scope; affects only the Stage being deployed (public: -c inferenceScope=<value>,
 #                      --closed: -c closedInferenceScope=<value>). Defaults to inferenceScope in
 #                      parameters.ts, else global. To keep using jp, set it in parameters.ts (cdk/README.md)
+#   --allowed-ips CIDRS
+#                      IPv4 CIDRs (comma-separated) allowed through the CloudFront WAF; public Stage only
+#                      (-c allowedIpAddresses=<CIDRS>). Defaults to allowedIpAddresses in parameters.ts.
+#                      Pass it on every redeploy: leaving it out goes back to the parameters.ts value
 #
 # Closed network (Stage AIPersonaDevClosed; Data and App stacks; does not touch the public Stage):
 #   ./deploy.sh --closed --certificate-arn <ACM certificate ARN> --domain-name <FQDN> \
@@ -38,7 +42,9 @@
 #   Without --certificate-arn and --domain-name, usage is printed and the script exits before touching AWS.
 #
 # Before running: pass the local checks (pytest, ruff, mypy, CDK checks) and run
-#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag>
+#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag> [-c allowedIpAddresses=<CIDRS>]
+#   (add the -c allowedIpAddresses part when deploying with --allowed-ips; without it the diff shows the
+#   IP restriction being removed)
 # to confirm no stateful resource is replaced.
 #
 # Does not touch v0 stacks (AIPersona-dev etc.). See the README for keeping v0 running.
@@ -66,6 +72,7 @@ REMOVE_RESOLVER_ENDPOINT=false
 CLOSED_OPTION_GIVEN=""
 INFERENCE_SCOPE=""
 INFERENCE_SCOPE_GIVEN=false
+ALLOWED_IPS=""
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -91,6 +98,11 @@ usage() {
                      jp は国内（東京・大阪）の推論プロファイルだけを使う。
                      省略時は parameters.ts の inferenceScope か global。jp を続けて使うなら
                      parameters.ts に書く（付け忘れると global に戻る。cdk/README.md「推論の範囲」）
+  --allowed-ips CIDRS
+                     CloudFront の WAF で通してよい送り元の IPv4 CIDR（カンマ区切り。
+                     例 203.0.113.0/24,198.51.100.1/32）。それ以外からは 403 になる。公開の Stage だけ。
+                     省略時は parameters.ts の allowedIpAddresses（既定はなし）。再デプロイのたびに
+                     付ける（付け忘れると parameters.ts の値に戻り、既定では IP 制限が外れる）
   -h, --help         この説明を出す
 
 閉域構成（Stage AIPersonaDevClosed。公開の Stage には触れない）:
@@ -134,6 +146,12 @@ while [[ $# -gt 0 ]]; do
     --inference-scope)
       [[ $# -ge 2 ]] || { log_error "--inference-scope には global か jp を指定してください"; exit 1; }
       INFERENCE_SCOPE="$2"; INFERENCE_SCOPE_GIVEN=true; shift 2 ;;
+    --allowed-ips)
+      [[ $# -ge 2 && -n "$2" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください"; exit 1; }
+      # Drop whitespace so "a, b" becomes one argument "a,b" (also in the printed redeploy command)
+      ALLOWED_IPS="${2//[[:space:]]/}"
+      [[ -n "${ALLOWED_IPS//,/}" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください（受け取った値: '$2'）"; exit 1; }
+      shift 2 ;;
     --closed) CLOSED=true; shift ;;
     --certificate-arn)
       [[ $# -ge 2 ]] || { log_error "--certificate-arn には証明書の ARN を指定してください"; exit 1; }
@@ -180,6 +198,12 @@ fi
 
 if [[ "${CREATE_RESOLVER_ENDPOINT}" == "true" && "${REMOVE_RESOLVER_ENDPOINT}" == "true" ]]; then
   log_error "--create-resolver-endpoint と --remove-resolver-endpoint は一緒に使えません"
+  exit 1
+fi
+
+# CloudFront and its WAF exist only in the public Stage; the closed ALB uses --allowed-cidrs.
+if [[ "${CLOSED}" == "true" && -n "${ALLOWED_IPS}" ]]; then
+  log_error "--allowed-ips は公開の Stage だけで使えます（閉域は --allowed-cidrs）"
   exit 1
 fi
 
@@ -266,6 +290,13 @@ if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" ]]; then
   log_info "推論の範囲: ${INFERENCE_SCOPE}"
 else
   log_info "推論の範囲: 指定なし（parameters.ts の値か global）"
+fi
+if [[ "${CLOSED}" == "false" ]]; then
+  if [[ -n "${ALLOWED_IPS}" ]]; then
+    log_info "IP 制限: ${ALLOWED_IPS}"
+  else
+    log_info "IP 制限: 指定なし（parameters.ts の値。既定はなし）"
+  fi
 fi
 if [[ "${CLOSED}" == "true" ]]; then
   log_info "リージョン: ${REGION}（閉域構成のため Edge なし）"
@@ -357,6 +388,11 @@ if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" ]]; then
   else
     CDK_CONTEXT+=(-c "inferenceScope=${INFERENCE_SCOPE}")
   fi
+fi
+# WAF IP restriction of the public Stage: passed only when given (otherwise the parameters.ts value).
+# The CDK synth validates the CIDRs.
+if [[ -n "${ALLOWED_IPS}" ]]; then
+  CDK_CONTEXT+=(-c "allowedIpAddresses=${ALLOWED_IPS}")
 fi
 if [[ "${CLOSED}" == "true" ]]; then
   # The closed Stage is created only when this context is present (cdk/lib/dev-stage.ts)
@@ -486,7 +522,8 @@ else
   echo "  （仮のパスワードがメールで届きます。初回ログインで新しいパスワードを設定します）"
   echo ""
   PUBLIC_ARGS=""
-  [[ "${INFERENCE_SCOPE_GIVEN}" == "false" ]] || PUBLIC_ARGS=" --inference-scope ${INFERENCE_SCOPE}"
+  [[ "${INFERENCE_SCOPE_GIVEN}" == "false" ]] || PUBLIC_ARGS+=" --inference-scope ${INFERENCE_SCOPE}"
+  [[ -z "${ALLOWED_IPS}" ]] || PUBLIC_ARGS+=" --allowed-ips ${ALLOWED_IPS}"
   echo "再デプロイ（コードを更新したとき）: ./deploy.sh${PUBLIC_ARGS}"
   echo "前の版に戻す:                       ./deploy.sh${PUBLIC_ARGS} --image-tag <前のタグ>"
   echo "秘密を書き換えたあと:               ./deploy.sh --restart-app"
