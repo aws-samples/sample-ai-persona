@@ -586,7 +586,14 @@ def test_public_deploy_without_allowed_ips_passes_no_context(workspace, tmp_path
 
 
 @pytest.mark.parametrize(
-    "args", [["--allowed-ips"], ["--allowed-ips", ""]], ids=["missing", "empty"]
+    "args",
+    [
+        ["--allowed-ips"],
+        ["--allowed-ips", ""],
+        ["--allowed-ips", ","],
+        ["--allowed-ips", " , "],
+    ],
+    ids=["missing", "empty", "comma", "blank"],
 )
 def test_allowed_ips_without_a_value_stops_before_any_aws_call(workspace, args):
     repo, bin_dir, calls = workspace
@@ -623,3 +630,44 @@ def test_help_lists_allowed_ips(workspace):
     repo, bin_dir, _ = workspace
     result = _run(["--help"], repo, bin_dir)
     assert "--allowed-ips" in result.stdout
+
+
+def test_spaces_in_allowed_ips_are_removed(workspace, tmp_path):
+    """A value like "a, b" reaches CDK and the redeploy command as one argument "a,b"."""
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path)
+    spaced = "203.0.113.0/24, 198.51.100.1/32"
+    result = _run(["--image-tag", "abc1234", "--allowed-ips", spaced], repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all(f"-c allowedIpAddresses={_IPS} " in f"{d} " for d in _deploys(calls))
+    redeploy = next(
+        line for line in result.stdout.splitlines() if line.startswith("再デプロイ")
+    )
+    assert redeploy.endswith(f"--allowed-ips {_IPS}")
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (["--allowed-ips", _IPS], f"IP 制限: {_IPS}"),
+        ([], "IP 制限: 指定なし（parameters.ts の値。既定はなし）"),
+    ],
+    ids=["given", "omitted"],
+)
+def test_ip_restriction_is_shown_before_the_first_cdk_deploy(
+    workspace, tmp_path, args, shown
+):
+    repo, _, _ = workspace
+    ok_bin, _ = _ok_tools(tmp_path)
+    result = _run(["--image-tag", "abc1234", *args], repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shown in result.stdout
+    assert result.stdout.index(shown) < result.stdout.index("Step 1")
+
+
+def test_closed_deploy_does_not_show_the_ip_restriction(workspace, tmp_path):
+    repo, _, _ = workspace
+    ok_bin, _ = _ok_tools(tmp_path)
+    result = _run(_CLOSED, repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "IP 制限:" not in result.stdout

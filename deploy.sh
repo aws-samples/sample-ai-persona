@@ -42,7 +42,9 @@
 #   Without --certificate-arn and --domain-name, usage is printed and the script exits before touching AWS.
 #
 # Before running: pass the local checks (pytest, ruff, mypy, CDK checks) and run
-#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag>
+#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag> [-c allowedIpAddresses=<CIDRS>]
+#   (add the -c allowedIpAddresses part when deploying with --allowed-ips; without it the diff shows the
+#   IP restriction being removed)
 # to confirm no stateful resource is replaced.
 #
 # Does not touch v0 stacks (AIPersona-dev etc.). See the README for keeping v0 running.
@@ -146,7 +148,10 @@ while [[ $# -gt 0 ]]; do
       INFERENCE_SCOPE="$2"; INFERENCE_SCOPE_GIVEN=true; shift 2 ;;
     --allowed-ips)
       [[ $# -ge 2 && -n "$2" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください"; exit 1; }
-      ALLOWED_IPS="$2"; shift 2 ;;
+      # Drop whitespace so "a, b" becomes one argument "a,b" (also in the printed redeploy command)
+      ALLOWED_IPS="${2//[[:space:]]/}"
+      [[ -n "${ALLOWED_IPS//,/}" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください（受け取った値: '$2'）"; exit 1; }
+      shift 2 ;;
     --closed) CLOSED=true; shift ;;
     --certificate-arn)
       [[ $# -ge 2 ]] || { log_error "--certificate-arn には証明書の ARN を指定してください"; exit 1; }
@@ -285,6 +290,13 @@ if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" ]]; then
   log_info "推論の範囲: ${INFERENCE_SCOPE}"
 else
   log_info "推論の範囲: 指定なし（parameters.ts の値か global）"
+fi
+if [[ "${CLOSED}" == "false" ]]; then
+  if [[ -n "${ALLOWED_IPS}" ]]; then
+    log_info "IP 制限: ${ALLOWED_IPS}"
+  else
+    log_info "IP 制限: 指定なし（parameters.ts の値。既定はなし）"
+  fi
 fi
 if [[ "${CLOSED}" == "true" ]]; then
   log_info "リージョン: ${REGION}（閉域構成のため Edge なし）"

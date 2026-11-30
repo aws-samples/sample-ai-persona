@@ -208,6 +208,19 @@ describe('-c allowedIpAddresses（deploy.sh --allowed-ips）', () => {
     expect(() => stage({ allowedIpAddresses: '0.0.0.0/0' })).toThrow(/\/0/);
   });
 
+  test.each([',', ' ', ' , '])(
+    'CIDR を 1 つも含まない値（"%s"）は、parameters.ts の IP 制限を黙って外さないようエラー',
+    (value) => {
+      const parameter = { ...devParameter, allowedIpAddresses: ['192.0.2.0/24'] };
+      const build = () =>
+        new AIPersonaStage(new cdk.App({ context: { allowedIpAddresses: value } }), 'AIPersonaDev', {
+          account: ACCOUNT,
+          parameter,
+        });
+      expect(build).toThrow(/allowedIpAddresses/);
+    },
+  );
+
   test('閉域の Stage は読まない（閉域の許可は closedAllowedCidrs）', () => {
     const app = new cdk.App({ context: { ...closedContext(), allowedIpAddresses: 'not-a-cidr' } });
     expect(() => createClosedDevStage(app, { account: ACCOUNT })).not.toThrow();
