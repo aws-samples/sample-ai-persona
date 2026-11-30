@@ -22,7 +22,7 @@
               },
               mode: 'traditional',
               topic: '', 
-              rounds: 5, 
+              rounds: {{ default_rounds }},
               additionalInstructions: '',
               enableMemory: false,
               memoryMode: 'full',
@@ -1160,11 +1160,11 @@
                     <input type="number" 
                            name="rounds"
                            x-model="rounds"
-                           min="1" 
-                           max="10" 
-                           value="5"
+                           min="{{ min_rounds }}"
+                           max="{{ max_rounds }}"
+                           value="{{ default_rounds }}"
                            class="w-full px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
-                    <p class="text-xs text-gray-500 mt-1">各ペルソナが発言する回数。既定は5ラウンド。</p>
+                    <p class="text-xs text-gray-500 mt-1">各ペルソナが発言する回数。既定は{{ default_rounds }}ラウンド。</p>
                 </div>
                 
                 <!-- Extra instructions for the facilitator -->

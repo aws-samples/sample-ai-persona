@@ -342,18 +342,20 @@ class AgentDiscussionManager:
         Raises:
             AgentDiscussionManagerError: If facilitator creation fails
         """
-        if rounds < 1:
+        min_rounds = discussion_validation.MIN_ROUNDS
+        max_rounds = discussion_validation.MAX_ROUNDS
+        if rounds < min_rounds:
             raise AgentDiscussionManagerError(
-                f"rounds {rounds} below minimum 1",
+                f"rounds {rounds} below minimum {min_rounds}",
                 code=ErrorCode.DISCUSSION_ROUNDS_TOO_FEW,
-                context={"min_rounds": 1},
+                context={"min_rounds": min_rounds},
             )
 
-        if rounds > 10:
+        if rounds > max_rounds:
             raise AgentDiscussionManagerError(
-                f"rounds {rounds} exceeds maximum 10",
+                f"rounds {rounds} exceeds maximum {max_rounds}",
                 code=ErrorCode.DISCUSSION_ROUNDS_TOO_MANY,
-                context={"max_rounds": 10},
+                context={"max_rounds": max_rounds},
             )
 
         self._validate_model_selection(
@@ -965,7 +967,7 @@ class AgentDiscussionManager:
         principal: Principal,
         personas: List[Persona],
         topic: str,
-        rounds: int = 5,
+        rounds: int = discussion_validation.DEFAULT_ROUNDS,
         additional_instructions: str = "",
         enable_memory: bool = False,
         memory_mode: str = "full",
@@ -1053,7 +1055,7 @@ class AgentDiscussionManager:
         principal: Principal,
         personas: List[Persona],
         topic: str,
-        rounds: int = 5,
+        rounds: int = discussion_validation.DEFAULT_ROUNDS,
         additional_instructions: str = "",
         enable_memory: bool = False,
         memory_mode: str = "full",
