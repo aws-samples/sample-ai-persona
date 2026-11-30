@@ -74,7 +74,7 @@ class TestConfigDefaults:
         from src.config import Config
 
         config = Config()
-        assert config.DEFAULT_ROUNDS == 3
+        assert config.DEFAULT_ROUNDS == 5
         assert config.MIN_ROUNDS == 1
         assert config.MAX_ROUNDS == 10
 

@@ -73,20 +73,23 @@ flowchart TB
 
 | 項目 | 既定 | 説明 |
 |---|---|---|
-| `appDesiredCount` | 1 | タスクの台数（1〜10） |
-| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限。ログイン画面への短時間の大量アクセスも止める。費用を抑えるなら `false` にする（月 $8 ほど減る） |
+| `appDesiredCount` | 1 | タスクの台数（1〜10）。自動では増減しない |
+| `containerCpu` / `containerMemory` | `'1024'` / `'4096'` | アプリのタスク 1 台の CPU（ユニット）とメモリ（MiB） |
+| `agentCoreMemoryEventExpiryDays` | 30 | AgentCore Memory のイベントの保持日数 |
+| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限 |
 | `enableDatasetAnalysis` | `true` | データセット構造化分析ツール |
-| `enableAdvancedGeneration` | `true` | ペルソナ生成の「高度な生成（ベータ）」のタブ。`false` で再デプロイすると、資源は残したまま画面から外れる（[高度な生成ガイド](../docs/advanced_generation_guide.md)）。閉域の構成ではいつも無効 |
+| `enableAdvancedGeneration` | `true` | ペルソナ生成の「高度な生成（ベータ）」オプション。（[高度な生成ガイド](../docs/advanced_generation_guide.md)）。閉域の構成では常時無効 |
 | `dataAgentRuntimeArn` / `dataAgentRegion` | なし | データ分析エージェント連携 |
 | `inferenceScope` | `global` | 推論の範囲（下の「[推論の範囲](#推論の範囲inferencescope)」） |
+| `bedrockModelId` | 範囲の既定（`global` は Claude Sonnet 5.5、`jp` は Claude Haiku 5.5） | ペルソナ生成・インサイト・レポートのモデル。指定した値は範囲と照らし合わせずにそのまま使い、そのモデルを呼ぶ権限を IAM に足す |
+| `agentModelId` | 範囲の既定（Claude Haiku 5.5） | 議論・インタビューの既定のモデル。指定したときの扱いは `bedrockModelId` と同じ |
 | `surveyModelId` | 範囲の既定（Claude Haiku 5.5） | マスアンケートのモデル。`global.` か `jp.` の推論プロファイル ID |
 | `surveyMaxConcurrency` | 64 | マスアンケート 1 件の実行で同時に呼ぶ推論の数（1〜1000）。下の「[マスアンケートの並列数と打ち切り時間](#マスアンケートの並列数と打ち切り時間)」 |
 | `surveyExecutionTimeoutSeconds` | 7200 | マスアンケート 1 件の実行の打ち切り時間（秒、600〜86400） |
-| `enableMcpGateway` | `false` | MCP Gateway は後続リリースで提供します。v1.0.0 では `true` にできません |
 
 ### 方法 A: CloudShell でスクリプトを実行する（推奨）
 
-1. AWS マネジメントコンソールにサインインし、CloudShell を開きます(デフォルト：東京（ap-northeast-1）にして)
+1. AWS マネジメントコンソールにサインインし、CloudShell を開きます(デフォルト：東京（ap-northeast-1）)
 2. 次を実行します
 
    ```bash
@@ -176,7 +179,8 @@ aws cloudformation describe-stacks --stack-name AIPersonaDev-App --region ${REGI
 **閉域構成を方法 B でデプロイするとき**
 
 - Stage は `AIPersonaDevClosed` です。Edge スタックはなく、us-east-1 の bootstrap も要りません。ステップ 2 は `AIPersonaDevClosed/Data` だけ、ステップ 4 は `AIPersonaDevClosed/App` をデプロイし、ステップ 3・5 のスタック名も `AIPersonaDevClosed-Data`・`AIPersonaDevClosed-App` に読み替えます
-- ステップ 2 と 4 に、閉域のコンテキストを毎回同じ値で付けます。必須は `-c closedCertificateArn=<ARN> -c closedDomainName=<FQDN>` と、`-c closedAllowedCidrs=<CIDR,...>` か `-c closedCreateTestEnvironment=true` の少なくとも一方です。必要に応じて `-c closedEndpointAzCount=<1|2>`、`-c closedCreateResolverEndpoint=true -c closedResolverAllowedCidrs=<CIDR,...>`、`-c closedInferenceScope=jp` を付けます
+- ステップ 2 と 4 に、閉域のコンテキストを毎回同じ値で付けます。必須は `-c closedCertificateArn=<ARN> -c closedDomainName=<FQDN>` と、`-c closedAllowedCidrs=<CIDR,...>` か `-c closedCreateTestEnvironment=true` の少なくとも一方です。必要に応じて `-c closedEndpointAzCount=<1|2>`、`-c closedCreateResolverEndpoint=true -c closedResolverAllowedCidrs=<CIDR,...>`、`-c closedInferenceScope=jp`、`-c closedVpcCidr=<CIDR>`（新しく作る VPC の CIDR。既定は `10.0.0.0/16`）を付けます
+- Nemotron の Parquet を既定のキー（`persona-dataset/nemotron-personas-japan.parquet`）以外に置いたときは、`-c closedNemotronDatasetKey=<キー>` も毎回付けます（`deploy.sh` の `--nemotron-dataset-key` にあたります）
 - 再デプロイで付け忘れると、検証用 EC2・許可した CIDR・Resolver が消えます（[閉域構成ガイドの「再デプロイの注意」](../docs/closed_network.md#再デプロイの注意)）
 
 ### デプロイ後: 最初の admin を作る
@@ -320,10 +324,10 @@ npx cdk destroy 'AIPersonaDev/*' -c region=${REGION}
 v1.0.0 より前の `deploy.sh` で作ったスタック（`AIPersona-dev`、`AIPersonaEcr-dev`、`AIPersonaCognito-dev` など）は、上の方法では削除されません。v0 は v1 からの切り戻しのために残しておけます。v0 のデータを v1 へ移す手順は [移行ガイド](../docs/migration_v0_to_v1.md) を参照してください。v0 の dev 環境はスタックを削除するとデータも消えるため、移行と確認が終わってから、次のスクリプトで削除します。
 
 ```bash
-./scripts/destroy-v0.sh [--env dev] [--region us-east-1]
+./scripts/destroy-v0.sh [--env dev] [--region us-east-1] [--force]
 ```
 
-v0 を削除すると、v1 から v0 へは切り戻せなくなります。
+`--force` を付けると、削除の確認を省きます。v0 を削除すると、v1 から v0 へは切り戻せなくなります。
 
 ## 推論の範囲（`inferenceScope`）
 
@@ -340,6 +344,7 @@ Bedrock の推論を送ってよい範囲を `global`（既定）か `jp`（国�
 
 - `parameters.ts` の `devParameter`（閉域は `closedDevParameter`）の `inferenceScope: 'jp'` に変更
 - `./deploy.sh --inference-scope jp`。次の再デプロイで付け忘れると `global` に戻ります
+- 方法 B では、ステップ 2 と 4 に `-c inferenceScope=jp`（閉域は `-c closedInferenceScope=jp`）を付けます。`parameters.ts` より優先されます
 
 制約:
 
@@ -396,6 +401,6 @@ Secrets Manager の `TokenEncryptionKeys`（`{"current": "v1", "k_v1": "..."}`�
 
 WAF が有効（既定）だと、ログイン画面へ同じ IP から 5 分に 100 件を超える要求があったときに 403 で止めます。us-east-1 の WAF のコンソールで WebACL `ai-persona-v1-waf-<env>` の「Sampled requests」を開き、ルール `LoginRateLimit` で止めた送り元を確かめます。出口の IP を多くの人で共有する組織で正当な利用者が止まっているなら、`cdk/lib/edge-stack.ts` の閾値を上げて Edge スタックをデプロイし直します（`cd cdk && npx cdk deploy AIPersonaDev/Edge`）。
 
-## 手元の開発
+## ローカルでの開発
 
-手元では `AUTH_MODE=local` で起動します（Cognito などを使わず、設定した開発用の利用者でログインする）。詳しくは [ローカル開発ガイド](../docs/local_development.md) を参照してください。
+ローカルでは `AUTH_MODE=local` で起動します（Cognito などを使わず、設定した開発用の利用者でログインする）。詳しくは [ローカル開発ガイド](../docs/local_development.md) を参照してください。

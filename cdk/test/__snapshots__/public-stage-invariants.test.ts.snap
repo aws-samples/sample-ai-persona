@@ -160,7 +160,6 @@ exports[`公開の Stage AIPersonaDev の写し（変更の前に固定、NFR7.1
   "SURVEY_EXECUTION_TIMEOUT_SECONDS": "7200",
   "SURVEY_MODEL_ID": "global.anthropic.claude-haiku-5-5",
   "SURVEY_RUN_LEASE_TABLE_NAME": "Import(AIPersonaDev-Data:ExportsOutputRefDatabaseSurveyRunLease242719812E19CF91)",
-  "SURVEY_S3_PREFIX": "survey-results/",
   "SURVEY_STATE_MACHINE_ARN": "Ref(SurveyRunStateMachine453666ED)",
   "SURVEY_TEMPLATES_TABLE_NAME": "Import(AIPersonaDev-Data:ExportsOutputRefDatabaseSurveyTemplates94E0DB60A667112B)",
   "UPLOADED_FILES_TABLE_NAME": "Import(AIPersonaDev-Data:ExportsOutputRefDatabaseUploadedFiles6ED989C5C1E75869)",

@@ -750,7 +750,6 @@ export class AppStack extends Stack {
       ENABLE_DATASET_ANALYSIS: String(parameter.enableDatasetAnalysis ?? true),
       // Kill switch for advanced generation (beta). The closed Stage overrides it with false from closedFeatureEnvironment
       ENABLE_ADVANCED_GENERATION: String(parameter.enableAdvancedGeneration ?? true),
-      SURVEY_S3_PREFIX: parameter.surveyS3Prefix ?? 'survey-results/',
       // Survey runtime (src/config.py SURVEY_*). The timeout is the same value as the state machine
       SURVEY_STATE_MACHINE_ARN: survey.stateMachine.stateMachine.stateMachineArn,
       SURVEY_RUN_LEASE_TABLE_NAME: data.database.surveyRunLeaseTable.tableName,

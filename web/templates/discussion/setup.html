@@ -922,8 +922,8 @@
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <h2 class="text-xl font-semibold text-gray-900 mb-4 flex items-center gap-2">{{ icon_users("w-5 h-5 text-indigo-600") }} ペルソナ選択</h2>
             <p class="text-gray-600 text-sm mb-4">
-                <span x-show="mode === 'interview'">インタビューに参加させるペルソナを選択してください（最低1体、最大5体推奨）</span>
-                <span x-show="mode !== 'interview'">議論に参加させるペルソナを選択してください（最低2体、最大5体推奨）</span>
+                <span x-show="mode === 'interview'">インタビューに参加させるペルソナを選択してください（1〜5体）</span>
+                <span x-show="mode !== 'interview'">議論に参加させるペルソナを選択してください（2〜5体）</span>
             </p>
             
             <!-- Simple filter (client side) -->
