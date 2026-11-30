@@ -172,3 +172,44 @@ function stackDesired(s: AIPersonaStage): number | undefined {
   );
   return service?.Properties?.DesiredCount;
 }
+
+describe('-c allowedIpAddresses（deploy.sh --allowed-ips）', () => {
+  function ipSetAddresses(s: AIPersonaStage): string[][] {
+    const ipSets = Template.fromStack(edgeOf(s)).findResources('AWS::WAFv2::IPSet');
+    return Object.values(ipSets).map((r) => r.Properties.Addresses as string[]);
+  }
+
+  test('カンマ区切りの CIDR が Edge の IPSet に入る（前後の空白と空の要素は無視する）', () => {
+    const s = stage({ allowedIpAddresses: ' 203.0.113.0/24, 198.51.100.1/32 ,' });
+    expect(ipSetAddresses(s)).toEqual([['203.0.113.0/24', '198.51.100.1/32']]);
+  });
+
+  test('コンテキストがなければ parameters.ts の値（dev は IP 制限なし）', () => {
+    expect(ipSetAddresses(stage())).toEqual([]);
+  });
+
+  test('コンテキストは parameters.ts の値より優先する', () => {
+    const parameter = { ...devParameter, allowedIpAddresses: ['192.0.2.0/24'] };
+    const build = (context: Record<string, string>) =>
+      new AIPersonaStage(new cdk.App({ context }), 'AIPersonaDev', { account: ACCOUNT, parameter });
+
+    expect(ipSetAddresses(build({}))).toEqual([['192.0.2.0/24']]);
+    expect(ipSetAddresses(build({ allowedIpAddresses: '203.0.113.0/24' }))).toEqual([['203.0.113.0/24']]);
+  });
+
+  test.each(['203.0.113.0', '203.0.113.0/33', '2001:db8::/32', 'example.com'])(
+    'IPv4 の CIDR でない値（%s）は synth でエラー',
+    (value) => {
+      expect(() => stage({ allowedIpAddresses: value })).toThrow(/allowedIpAddresses/);
+    },
+  );
+
+  test('接頭辞の長さ /0 はどこからでも受け入れるのでエラー', () => {
+    expect(() => stage({ allowedIpAddresses: '0.0.0.0/0' })).toThrow(/\/0/);
+  });
+
+  test('閉域の Stage は読まない（閉域の許可は closedAllowedCidrs）', () => {
+    const app = new cdk.App({ context: { ...closedContext(), allowedIpAddresses: 'not-a-cidr' } });
+    expect(() => createClosedDevStage(app, { account: ACCOUNT })).not.toThrow();
+  });
+});

@@ -76,7 +76,7 @@ flowchart TB
 | `appDesiredCount` | 1 | タスクの台数（1〜10）。自動では増減しない |
 | `containerCpu` / `containerMemory` | `'1024'` / `'4096'` | アプリのタスク 1 台の CPU（ユニット）とメモリ（MiB） |
 | `agentCoreMemoryEventExpiryDays` | 30 | AgentCore Memory のイベントの保持日数 |
-| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限 |
+| `enableWaf` / `allowedIpAddresses` | `true` / なし | CloudFront 用 WAF と IP 制限。IP 制限は `deploy.sh --allowed-ips` でも指定可能 |
 | `enableDatasetAnalysis` | `true` | データセット構造化分析ツール |
 | `enableAdvancedGeneration` | `true` | ペルソナ生成の「高度な生成（ベータ）」オプション。（[高度な生成ガイド](../docs/advanced_generation_guide.md)）。閉域の構成では常時無効 |
 | `dataAgentRuntimeArn` / `dataAgentRegion` | なし | データ分析エージェント連携 |
@@ -106,6 +106,7 @@ flowchart TB
 |---|---|
 | `--region <リージョン>` | 東京（ap-northeast-1）以外にデプロイする（Edge は us-east-1） |
 | `--inference-scope jp` | 推論を国内に限る（下の「[推論の範囲](#推論の範囲inferencescope)」） |
+| `--allowed-ips <CIDR,CIDR>` | CloudFront の WAF で許可する送信元の IPv4 CIDR（カンマ区切り）指定した場合は`parameters.ts` の `allowedIpAddresses` より優先される。**再デプロイのたびに付与が必要** |
 | `--image-tag <タグ>` | 前の版に戻す（下の「[前の版に戻す](#前の版に戻す)」） |
 | `--restart-app` | Secrets Manager の秘密の値を書き換えたあとに、タスクを入れ替える |
 

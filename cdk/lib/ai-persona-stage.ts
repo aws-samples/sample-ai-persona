@@ -3,7 +3,7 @@ import { Stage, StageProps } from 'aws-cdk-lib';
 import { AppParameter, DeploymentMode } from '../parameters';
 import { AppStack } from './app-stack';
 import { DataStack } from './data-stack';
-import { resolveDeploymentProfile, ResolvedProfile } from './deployment-profile';
+import { resolveAllowedIpAddresses, resolveDeploymentProfile, ResolvedProfile } from './deployment-profile';
 import { EdgeStack } from './edge-stack';
 
 export interface AIPersonaStageProps extends StageProps {
@@ -83,7 +83,11 @@ export class AIPersonaStage extends Stage {
         env: { account, region: EDGE_REGION },
         envName: parameter.envName,
         enableWaf: parameter.enableWaf ?? true,
-        allowedIpAddresses: parameter.allowedIpAddresses,
+        // deploy.sh --allowed-ips (-c allowedIpAddresses=...) wins over parameters.ts
+        allowedIpAddresses: resolveAllowedIpAddresses(
+          this.node.tryGetContext('allowedIpAddresses'),
+          parameter.allowedIpAddresses,
+        ),
         crossRegionReferences: true,
         description: `AI Persona v1 CloudFront WAF (${EDGE_REGION}) - ${parameter.envName}`,
       });
