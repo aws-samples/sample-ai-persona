@@ -26,6 +26,11 @@ from src.managers.agent_discussion_manager import (
     AgentDiscussionManager,
     AgentDiscussionManagerError,
 )
+from src.managers.components.discussion_validation import (
+    DEFAULT_ROUNDS,
+    MAX_ROUNDS,
+    MIN_ROUNDS,
+)
 from src.managers.report_manager import ReportManager
 from src.managers.file_manager import FileManager, FileUploadError
 from src.config import config
@@ -225,6 +230,9 @@ async def discussion_setup_page(request: Request) -> Any:
             "default_model_id": default_selectable_model_id(
                 selectable_models, config.AGENT_MODEL_ID
             ),
+            "min_rounds": MIN_ROUNDS,
+            "max_rounds": MAX_ROUNDS,
+            "default_rounds": DEFAULT_ROUNDS,
         },
     )
 
@@ -316,7 +324,7 @@ async def stream_discussion(
     topic: str = Form(...),
     persona_ids: str = Form(...),
     mode: str = Form("traditional"),
-    rounds: int = Form(5),
+    rounds: int = Form(DEFAULT_ROUNDS),
     additional_instructions: str = Form(""),
     enable_memory: bool = Form(False),
     memory_mode: str = Form("full"),
@@ -523,7 +531,7 @@ async def start_discussion(
     topic: str = Form(...),
     persona_ids: List[str] = Form(...),
     mode: str = Form("traditional"),
-    rounds: int = Form(5),
+    rounds: int = Form(DEFAULT_ROUNDS),
     additional_instructions: str = Form(""),
     enable_memory: bool = Form(False),
     memory_mode: str = Form("full"),

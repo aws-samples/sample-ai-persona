@@ -69,15 +69,6 @@ class TestConfigDefaults:
         config = Config()
         assert config.MAX_TOKENS == 4000
 
-    def test_default_agent_settings(self):
-        """Default agent settings."""
-        from src.config import Config
-
-        config = Config()
-        assert config.DEFAULT_ROUNDS == 5
-        assert config.MIN_ROUNDS == 1
-        assert config.MAX_ROUNDS == 10
-
 
 class TestConfigEnvironmentVariables:
     """Tests for loading settings from environment variables."""

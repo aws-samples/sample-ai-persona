@@ -16,6 +16,11 @@ from pydantic import BaseModel, Field
 from src.managers.persona_manager import PersonaManager
 from src.managers.discussion_manager import DiscussionManager
 from src.managers.agent_discussion_manager import AgentDiscussionManager
+from src.managers.components.discussion_validation import (
+    DEFAULT_ROUNDS,
+    MAX_ROUNDS,
+    MIN_ROUNDS,
+)
 from src.managers.interview_manager import InterviewManager
 from src.managers.job_manager import JobManager
 from src.managers.persona_generation_manager import PersonaGenerationManager
@@ -189,7 +194,10 @@ class RunDiscussionRequest(BaseModel):
         description="議論モード: classic または agent",
     )
     rounds: int = Field(
-        default=5, ge=1, le=10, description="議論ラウンド数（agentモードのみ、1-10）"
+        default=DEFAULT_ROUNDS,
+        ge=MIN_ROUNDS,
+        le=MAX_ROUNDS,
+        description=f"議論ラウンド数（agentモードのみ、{MIN_ROUNDS}-{MAX_ROUNDS}）",
     )
     categories: Optional[List[CategoryInput]] = Field(
         default=None,
@@ -444,9 +452,12 @@ def _run_classic_discussion(
     personas: list,
     topic: str,
     categories: list | None,
-    rounds: int = 3,
+    rounds: int,
 ) -> dict:
-    """Run a classic discussion in the background (run and saved as the submitting user)."""
+    """Run a classic discussion in the background (run and saved as the submitting user).
+
+    ``rounds`` is accepted only to share the agent runner's signature; classic discussions have no rounds.
+    """
     dm = get_discussion_manager()
     cats = (
         [InsightCategory.from_dict(c.model_dump()) for c in categories]
@@ -462,7 +473,7 @@ def _run_agent_discussion(
     personas: list,
     topic: str,
     categories: list | None,
-    rounds: int = 5,
+    rounds: int = DEFAULT_ROUNDS,
 ) -> dict:
     """Run an agent discussion in the background."""
     adm = get_agent_discussion_manager()

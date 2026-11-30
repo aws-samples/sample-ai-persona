@@ -57,6 +57,25 @@ class TestDiscussionSetupPage:
         assert response.status_code == 200
         assert "議論" in response.text
 
+    def test_setup_page_rounds_input_follows_the_manager_limits(self, client):
+        """The rounds input shows the same default and limits the Manager enforces."""
+        from src.managers.components.discussion_validation import (
+            DEFAULT_ROUNDS,
+            MAX_ROUNDS,
+            MIN_ROUNDS,
+        )
+
+        html = client.get("/discussion/setup").text
+
+        rounds_input = re.search(r'<input[^>]*name="rounds"[^>]*>', html, re.S)
+        assert rounds_input is not None
+        tag = rounds_input.group(0)
+        assert f'min="{MIN_ROUNDS}"' in tag
+        assert f'max="{MAX_ROUNDS}"' in tag
+        assert f'value="{DEFAULT_ROUNDS}"' in tag
+        assert re.search(rf"rounds:\s*{DEFAULT_ROUNDS},", html)
+        assert f"既定は{DEFAULT_ROUNDS}ラウンド" in html
+
     def test_setup_page_lists_what_the_manager_offers(self, client):
         """The model list comes from the Manager (scope and the administrator's GPT switch)."""
         from src.models.model_registry import SUPPORTED_MODELS
@@ -906,6 +925,16 @@ class TestStream:
         assert kwargs["facilitator_model"] == "global.anthropic.claude-sonnet-5"
         assert kwargs["rounds"] == 2
         assert kwargs["enable_memory"] is True
+
+    def test_agent_mode_without_rounds_uses_the_default(self, aw, client):
+        from src.managers.components.discussion_validation import DEFAULT_ROUNDS
+
+        run = Mock(return_value=iter([]))
+        with patch.object(aw.agent_discussions, "run_agent_discussion_streaming", run):
+            client.post(
+                "/discussion/stream", data=self._form(mode="agent"), headers=FETCH
+            )
+        assert run.call_args.kwargs["rounds"] == DEFAULT_ROUNDS
 
 
 # =============================================================================

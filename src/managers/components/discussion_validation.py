@@ -28,6 +28,10 @@ MIN_PERSONAS = 2
 MAX_PERSONAS = 5
 MIN_TOPIC_LENGTH = 5
 MAX_TOPIC_LENGTH = 200
+# Rounds of an agent discussion. Routers and the setup screen use these for their defaults and limits.
+MIN_ROUNDS = 1
+MAX_ROUNDS = 10
+DEFAULT_ROUNDS = 5
 MIN_MESSAGES = 2
 MIN_TOTAL_CONTENT_LENGTH = 100
 

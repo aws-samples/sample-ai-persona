@@ -84,9 +84,6 @@ class Config:
 
     # Agent Mode settings
     AGENT_MODEL_ID: str = SCOPE_DEFAULTS[InferenceScope.GLOBAL].agent_model_id
-    DEFAULT_ROUNDS: int = 5
-    MIN_ROUNDS: int = 1
-    MAX_ROUNDS: int = 10
 
     # Whether this environment can offer the GPT models for discussions and interviews.
     # CDK sets it (true only for the public Stage with the global scope); whether users

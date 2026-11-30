@@ -424,3 +424,26 @@ class TestGenerateJobSavesOwnCandidatesU5:
             self._run(gen, pm)
 
         gen.finish_candidates.assert_called_once_with("the-claim", None)
+
+
+class TestRunDiscussionRequestRounds:
+    """The API's rounds field follows the Manager's default and limits."""
+
+    def test_default_and_limits_follow_the_manager(self):
+        from pydantic import ValidationError
+
+        from src.managers.components.discussion_validation import (
+            DEFAULT_ROUNDS,
+            MAX_ROUNDS,
+            MIN_ROUNDS,
+        )
+        from web.routers.api import RunDiscussionRequest
+
+        base = {"persona_ids": ["p1", "p2"], "topic": "新商品について"}
+        assert RunDiscussionRequest(**base).rounds == DEFAULT_ROUNDS
+        assert RunDiscussionRequest(**base, rounds=MIN_ROUNDS).rounds == MIN_ROUNDS
+        assert RunDiscussionRequest(**base, rounds=MAX_ROUNDS).rounds == MAX_ROUNDS
+        with pytest.raises(ValidationError):
+            RunDiscussionRequest(**base, rounds=MIN_ROUNDS - 1)
+        with pytest.raises(ValidationError):
+            RunDiscussionRequest(**base, rounds=MAX_ROUNDS + 1)
