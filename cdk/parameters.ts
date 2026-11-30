@@ -98,7 +98,6 @@ export interface AppParameter {
   surveyMaxConcurrency?: number;
   /** Time limit of one execution (seconds, 600 to 86,400, default 7,200). Set together with the parallelism (cdk/README.md). */
   surveyExecutionTimeoutSeconds?: number;
-  surveyS3Prefix?: string;
 
   // Kill switch of the structured dataset analysis tool (analyze_dataset), default on.
   // When off, personas get no analyze_dataset tool and no prompt for it.
@@ -140,9 +139,6 @@ export const devParameter: AppParameter = {
   agentCoreMemoryEventExpiryDays: 30,
 
   // Inference scope and model IDs left out (scope global, the scope's default models)
-
-  // Mass survey
-  surveyS3Prefix: 'survey-results/',
 
   // Structured dataset analysis tool (default on)
   enableDatasetAnalysis: true,
@@ -195,9 +191,6 @@ export const prodParameter: AppParameter = {
   agentCoreMemoryEventExpiryDays: 90,
 
   // Inference scope and model IDs left out (scope global, the scope's default models)
-
-  // Mass survey
-  surveyS3Prefix: 'survey-results/',
 
   // Structured dataset analysis tool (default on)
   enableDatasetAnalysis: true,
