@@ -582,11 +582,11 @@ class TestResults:
 
 _MANAGEMENT_ROUTES = [
     ("post", "/survey/persona-data/download-nemotron", {}),
-    ("post", "/survey/persona-data/preview-prompt", {"data": {"temp_key": "k"}}),
-    ("post", "/survey/persona-data/confirm-mapping", {"data": {"temp_key": "k"}}),
+    ("post", "/survey/persona-data/preview-prompt", {"data": {"temp_id": "k"}}),
+    ("post", "/survey/persona-data/confirm-mapping", {"data": {"temp_id": "k"}}),
     ("post", "/survey/persona-data/dwh-extract", {"data": {"condition": "x"}}),
-    ("post", "/survey/persona-data/dwh-preview", {"data": {"temp_key": "k"}}),
-    ("post", "/survey/persona-data/dwh-confirm", {"data": {"temp_key": "k"}}),
+    ("post", "/survey/persona-data/dwh-preview", {"data": {"temp_id": "k"}}),
+    ("post", "/survey/persona-data/dwh-confirm", {"data": {"temp_id": "k"}}),
     ("delete", "/survey/persona-data/custom/{id}", {}),
     ("get", "/survey/persona-data/custom/{id}/scope", {}),
     (
@@ -675,11 +675,11 @@ class TestPersonaData:
 
     def test_admin_imports_with_a_name_and_a_scope(self, aw, client):
         _as(client, ADMIN_USER)
-        aw.world.s3.upload_file(b"persona\nx\n", "persona-dataset/temp/a.csv")
+        aw.world.s3.upload_file(b"persona\nx\n", f"persona-dataset/temp/{'a' * 32}.csv")
         response = client.post(
             "/survey/persona-data/confirm-mapping",
             data={
-                "temp_key": "persona-dataset/temp/a.csv",
+                "temp_id": "a" * 32,
                 "dataset_name": "取り込んだデータ",
                 "departments": "sales",
                 "mapping_persona": "persona",

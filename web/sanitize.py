@@ -22,7 +22,10 @@ from markdown_it.rules_inline.state_inline import Scanned, StateInline
 from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 
-# HTML tags allowed by the markdown filter
+# HTML tags allowed by the markdown filter. ``img`` is left out on purpose: an
+# image is fetched as soon as the page opens, so an off-origin ``src`` written
+# by prompt-injected model output would leak whatever is in its URL without a
+# click (the CSP in ``web/security_headers.py`` also blocks it in the browser).
 ALLOWED_TAGS = {
     "p",
     "h1",
@@ -53,7 +56,6 @@ ALLOWED_TAGS = {
     "th",
     "td",
     "a",
-    "img",
     "div",
     "span",
     "dl",
@@ -66,7 +68,6 @@ ALLOWED_TAGS = {
 # Allowed attributes
 ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
     "a": {"href", "title", "target"},
-    "img": {"src", "alt", "title", "width", "height"},
     "td": {"align"},
     "th": {"align"},
     "code": {"class"},

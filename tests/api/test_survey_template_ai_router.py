@@ -6,6 +6,7 @@ The real Managers run on moto (tests/api/u7_world.py) and only the external part
 """
 
 import json
+import re
 import time
 from contextlib import ExitStack
 
@@ -388,6 +389,10 @@ class TestReportStream:
 # Persona source data import (CSV and DWH, admin only)
 # =============================================================================
 
+#: Temp upload IDs (the manager issues 32 hex characters)
+_TEMP_A = "a" * 32
+_TEMP_DWH = "d" * 32
+_TEMP_MISSING = "0" * 32
 _CSV = "persona,age,好きな色\n東京の会社員,34,青\n大阪の学生,21,赤\n".encode()
 
 
@@ -421,8 +426,10 @@ class TestCustomUpload:
         )
         assert listed["KeyCount"] == 1
         key = listed["Contents"][0]["Key"]
-        assert key.endswith("-顧客.csv")
-        assert f'name="temp_key" value="{key}"' in html
+        temp_id = re.fullmatch(r"persona-dataset/temp/([0-9a-f]{32})\.csv", key)[1]
+        # The browser gets the ID only, never the S3 key
+        assert f'name="temp_id" value="{temp_id}"' in html
+        assert "persona-dataset/temp/" not in html
 
     def test_non_csv_is_refused_without_storing(self, aw, client):
         response = client.post(
@@ -454,12 +461,12 @@ class TestCustomUpload:
         assert listed.get("KeyCount", 0) == 0
 
     def test_prompt_preview_uses_the_mapping_and_extra_columns(self, aw, client):
-        aw.world.s3.upload_file(_CSV, "persona-dataset/temp/a.csv")
+        aw.world.s3.upload_file(_CSV, f"persona-dataset/temp/{_TEMP_A}.csv")
 
         response = client.post(
             "/survey/persona-data/preview-prompt",
             data={
-                "temp_key": "persona-dataset/temp/a.csv",
+                "temp_id": _TEMP_A,
                 "mapping_persona": "persona",
                 "mapping_age": "age",
                 "extra_column_3": "好きな色",
@@ -478,7 +485,7 @@ class TestCustomUpload:
         # A missing temporary file (S3_OBJECT_NOT_FOUND) is NOT_FOUND, so the shared exception handler answers
         response = client.post(
             "/survey/persona-data/preview-prompt",
-            data={"temp_key": "persona-dataset/temp/none.csv"},
+            data={"temp_id": _TEMP_MISSING},
         )
 
         _assert_not_found_toast(response)
@@ -490,7 +497,7 @@ class TestDwh:
         ADMIN_USER.login(client)
 
     def test_preview_merges_the_suggested_mapping(self, aw, client):
-        aw.world.s3.upload_file(_CSV, "persona-dataset/temp/dwh-a.csv")
+        aw.world.s3.upload_file(_CSV, f"persona-dataset/temp/{_TEMP_DWH}.csv")
         aw.datasets.agent_service.suggest_column_mapping_with_llm.return_value = {
             "mapping": {"persona": "persona", "occupation": "存在しない列"},
             "extra_columns": [
@@ -500,12 +507,12 @@ class TestDwh:
 
         response = client.post(
             "/survey/persona-data/dwh-preview",
-            data={"temp_key": "persona-dataset/temp/dwh-a.csv", "dataset_name": "抽出"},
+            data={"temp_id": _TEMP_DWH, "dataset_name": "抽出"},
         )
 
         assert response.status_code == 200
         html = response.text
-        assert 'name="temp_key" value="persona-dataset/temp/dwh-a.csv"' in html
+        assert f'name="temp_id" value="{_TEMP_DWH}"' in html
         assert 'value="抽出"' in html
         assert '<option value="persona" selected' in html
         # Suggestions for columns not in the CSV are dropped; CSV columns are returned as other columns
@@ -515,7 +522,7 @@ class TestDwh:
     def test_preview_of_a_missing_extract_is_a_404_toast(self, aw, client):
         response = client.post(
             "/survey/persona-data/dwh-preview",
-            data={"temp_key": "persona-dataset/temp/none.csv", "dataset_name": "抽出"},
+            data={"temp_id": _TEMP_MISSING, "dataset_name": "抽出"},
         )
 
         _assert_not_found_toast(response)
@@ -585,8 +592,10 @@ class TestDwh:
         complete = json.loads(next(d for k, d in events if k == "complete"))
         assert complete["dataset_name"] == "20代女性"
         assert complete["row_count"] == 2
-        assert complete["temp_key"].startswith("persona-dataset/temp/dwh-")
-        kept = aw.world.s3.download_file(f"s3://u7-test-bucket/{complete['temp_key']}")
+        assert re.fullmatch(r"[0-9a-f]{32}", complete["temp_id"])
+        kept = aw.world.s3.download_file(
+            f"s3://u7-test-bucket/persona-dataset/temp/{complete['temp_id']}.csv"
+        )
         assert kept == _CSV
 
     def test_blank_condition_is_one_error_event(self, aw, client, monkeypatch):

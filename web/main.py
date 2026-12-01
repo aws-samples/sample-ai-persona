@@ -37,6 +37,7 @@ from web.error_messages import (
     user_message_for,
 )
 from web.middleware import CSRFMiddleware
+from web.security_headers import ImageSourcePolicyMiddleware, image_source_policy
 from web.routers import (
     persona,
     persona_advanced,
@@ -87,7 +88,9 @@ app = FastAPI(
 )
 
 # Middleware (added later = outer). From the outside:
-#   AccessLog -> SessionMiddleware (cookie during login) -> AuthMiddleware -> CSRF
+#   AccessLog -> ImageSourcePolicy (CSP img-src) -> SessionMiddleware (cookie
+#   during login) -> AuthMiddleware -> CSRF
+# The CSP sits outside AuthMiddleware so the login page and 401s carry it too.
 # AuthMiddleware sits outside CSRF so that unauthenticated requests are sent to
 # 401 / the login page before CSRF is checked.
 app.add_middleware(CSRFMiddleware)
@@ -100,6 +103,10 @@ app.add_middleware(
     max_age=int(LOGIN_TRANSACTION_TTL.total_seconds()),
     same_site="lax",
     https_only=config.AUTH_MODE != "local",
+)
+app.add_middleware(
+    ImageSourcePolicyMiddleware,
+    policy=image_source_policy(config.S3_BUCKET_NAME, config.AWS_REGION),
 )
 app.add_middleware(AccessLogMiddleware)
 
