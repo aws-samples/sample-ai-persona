@@ -342,6 +342,10 @@ function _buildPreview(display, content, template, prompt, discussionId, csvUrls
     var rendered = document.createElement('div');
     rendered.id = 'report-rendered-content';
     rendered.className = 'prose prose-slate max-w-none';
+    // The content is generated text. hx-disable stops htmx from sending requests from it;
+    // it does not stop hx-on handlers, which the sanitizer hook in base.html and allowEval
+    // being off cover.
+    rendered.setAttribute('hx-disable', '');
     rendered.innerHTML = DOMPurify.sanitize(marked.parse(content));
     container.appendChild(rendered);
 
@@ -368,7 +372,8 @@ function _buildPreview(display, content, template, prompt, discussionId, csvUrls
 
     display.innerHTML = '';
     display.appendChild(container);
-    htmx.process(display);
+    // Only the save form needs htmx; the generated content must never be processed.
+    if (reportManageable) htmx.process(form);
 }
 
 function _runFollowup(discussionId, previousContent, followupPrompt, container, saveForm, sessionId) {

@@ -1,10 +1,9 @@
 {% from "components/dialog.html" import dialog %}
 {# Inserted at the end of body by htmx, opens when inserted, and the element is removed when closed. #}
-{% call dialog("edit-dataset-modal", "データセットを編集", autoopen=True, remove_on_close=True, panel_class="max-w-2xl") %}
+{% call dialog("edit-dataset-modal", "データセットを編集", autoopen=True, remove_on_close=True, close_on_success=True, panel_class="max-w-2xl") %}
             <form hx-put="/settings/datasets/{{ dataset.id }}"
                   hx-target="#dataset-list"
                   hx-swap="innerHTML"
-                  hx-on::after-request="if(event.detail.successful) htmx.trigger(this, 'dialogClose', {id: 'edit-dataset-modal'})"
                   x-data='{ columns: {{ dataset.columns | tojson }} }'
                   x-init="$watch('columns', v => $refs.columnsJson.value = JSON.stringify(v))">
                 <input type="hidden" name="columns_json" x-ref="columnsJson" :value="JSON.stringify(columns)">

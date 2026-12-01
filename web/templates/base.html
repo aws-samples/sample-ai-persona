@@ -12,8 +12,8 @@ aria-expanded="false" aria-controls="menu-{{ key }}" :aria-expanded="(openMenu =
     <title>{{ title }} - AIペルソナシステム</title>
     
     <!-- htmx -->
-    {#- History cache is disabled (hx-history="false" on body), so "Back" refetches the whole page with a browser reload. htmx's default refetch carries HX-Request, which would replace the whole page with a fragment on screens that return fragments (such as discussion results). #}
-    <meta name="htmx-config" content='{"refreshOnHistoryMiss": true}'>
+    {#- History cache is disabled (hx-history="false" on body), so "Back" refetches the whole page with a browser reload. htmx's default refetch carries HX-Request, which would replace the whole page with a fragment on screens that return fragments (such as discussion results). allowEval is off so htmx never compiles attribute values (hx-on) into functions: screens show generated text, and markup in it must not be able to run code. #}
+    <meta name="htmx-config" content='{"refreshOnHistoryMiss": true, "allowEval": false}'>
     <script src="{{ static_url('js/vendor/htmx.min.js') }}"></script>
     
     <!-- Tailwind CSS (prebuilt, includes the typography plugin) -->
@@ -24,6 +24,16 @@ aria-expanded="false" aria-controls="menu-{{ key }}" :aria-expanded="(openMenu =
     
     <!-- DOMPurify (HTML sanitizer against XSS) -->
     <script src="{{ static_url('js/vendor/purify.min.js') }}"></script>
+    {#- Every DOMPurify.sanitize() call drops hx-* and data-hx-* attributes. htmx treats data-hx-* like hx-*, so sanitized generated text that reaches htmx.process would otherwise send requests as the user. #}
+    <script>
+      (function () {
+        if (!window.DOMPurify || typeof DOMPurify.addHook !== 'function') return;
+        var HTMX_ATTR = /^(data-)?hx-/i;
+        DOMPurify.addHook('uponSanitizeAttribute', function (node, data) {
+          if (HTMX_ATTR.test(data.attrName)) data.keepAttr = false;
+        });
+      })();
+    </script>
     <!-- Marked.js (Markdown parser) -->
     <script src="{{ static_url('js/vendor/marked.min.js') }}"></script>
     
