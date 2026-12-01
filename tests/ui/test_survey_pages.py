@@ -275,7 +275,7 @@ def test_import_form_has_a_scope_field_defaulting_to_admin_only(ui: UiHarness) -
     mapping = render_page(
         "survey/partials/column_mapping.html",
         filename="customers.csv",
-        temp_key="persona-dataset/temp/x.csv",
+        temp_id="a" * 32,
         columns=["persona", "age"],
         samples={"persona": ["a"], "age": ["30"]},
         auto_mapping={"persona": "persona"},

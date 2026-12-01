@@ -187,3 +187,64 @@ class TestCreateDataAgentTool:
 
         csv_evt = next(e for e in events_received if e["type"] == "csv_url")
         assert csv_evt["url"] == csv_url
+
+
+@pytest.mark.integration
+class TestDownloadCsvUrlCheck:
+    """The CSV URL comes from the agent, so only S3 over HTTPS is fetched and
+    redirects are never followed (a redirect could reach the task-role
+    credential endpoint)."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://bucket.s3.ap-northeast-1.amazonaws.com/a.csv",
+            "https://ec2-1-2-3-4.compute-1.amazonaws.com/a.csv",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/a.csv",
+            "https://evil-s3.amazonaws.com/a.csv",
+            "https://s3-123.us-east-1.elb.amazonaws.com/a.csv",
+            "https://x.s3.compute-1.amazonaws.com/a.csv",
+            "https://bucket.s3.amazonaws.com.attacker.example/a.csv",
+            "https://169.254.170.2/v2/credentials/x",
+            "file:///etc/passwd",
+        ],
+    )
+    def test_non_s3_https_url_is_rejected_without_fetching(self, url):
+        with patch("src.services.data_agent_service._CSV_OPENER") as opener:
+            with pytest.raises(DataAgentServiceError) as exc_info:
+                DataAgentService.download_csv(url)
+        assert exc_info.value.code == ErrorCode.DATA_AGENT_DOWNLOAD_URL_REJECTED
+        opener.open.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://bucket.s3.ap-northeast-1.amazonaws.com/a.csv?X-Amz-Signature=x",
+            "https://bucket.s3.amazonaws.com/a.csv",
+            "https://s3.ap-northeast-1.amazonaws.com/bucket/a.csv",
+            "https://s3.amazonaws.com/bucket/a.csv",
+            "https://bucket.s3-ap-northeast-1.amazonaws.com/a.csv",
+            "https://bucket.s3.us-gov-west-1.amazonaws.com/a.csv",
+        ],
+    )
+    def test_s3_https_url_is_fetched_with_the_no_redirect_opener(self, url):
+        response = MagicMock()
+        response.read.return_value = b"a,b\n1,2\n"
+        response.__enter__.return_value = response
+        with patch("src.services.data_agent_service._CSV_OPENER") as opener:
+            opener.open.return_value = response
+            assert DataAgentService.download_csv(url) == b"a,b\n1,2\n"
+        opener.open.assert_called_once()
+
+    def test_redirect_is_rejected(self):
+        from urllib.request import Request
+
+        from src.services.data_agent_service import _RejectRedirect
+
+        handler = _RejectRedirect()
+        request = Request("https://bucket.s3.amazonaws.com/a.csv")
+        with pytest.raises(DataAgentServiceError) as exc_info:
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://169.254.170.2/v2/credentials"
+            )
+        assert exc_info.value.code == ErrorCode.DATA_AGENT_DOWNLOAD_URL_REJECTED

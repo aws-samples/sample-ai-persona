@@ -21,7 +21,9 @@ Rules:
 """
 
 import logging
+import re
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 from ..config import config
@@ -91,6 +93,22 @@ class SurveyDatasetValidationError(SurveyDatasetManagerError):
     """Validation error"""
 
     pass
+
+
+#: Prefix of the uploads kept between the preview and the import.
+_TEMP_KEY_PREFIX = "persona-dataset/temp/"
+#: What the browser holds for one temp upload: an ID, never an S3 key. The key
+#: is built here, so a value sent back cannot name another object.
+_TEMP_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _temp_key(temp_id: str) -> str:
+    """The S3 key of a temp upload, refusing anything but an issued ID."""
+    if not _TEMP_ID.fullmatch(temp_id):
+        raise SurveyDatasetValidationError(
+            "temp id is malformed", code=ErrorCode.REQUEST_INVALID
+        )
+    return f"{_TEMP_KEY_PREFIX}{temp_id}.csv"
 
 
 def _not_found(message: str) -> SurveyDatasetManagerError:
@@ -798,25 +816,29 @@ class SurveyDatasetManager:
         return {"mapping": {}, "extra_columns": []}
 
     # ==========================================================================
-    # Temporary file operations (admin; temp_key handling unchanged)
+    # Temporary file operations (admin; the browser holds only the temp ID)
     # ==========================================================================
 
-    def upload_temp_file(self, principal: Principal, content: bytes, key: str) -> None:
-        """Upload a temporary file to S3."""
+    def upload_temp_file(self, principal: Principal, content: bytes) -> str:
+        """Upload a temporary CSV to S3 and return its temp ID."""
         self._require_manage(principal)
-        self.s3_service.upload_file(content, key)
+        temp_id = uuid.uuid4().hex
+        self.s3_service.upload_file(content, _temp_key(temp_id))
+        return temp_id
 
-    def download_temp_file(self, principal: Principal, key: str) -> bytes:
-        """Download a temporary file from S3."""
+    def download_temp_file(self, principal: Principal, temp_id: str) -> bytes:
+        """Download the temporary CSV of ``temp_id`` from S3."""
         self._require_manage(principal)
-        bucket = self.s3_service.bucket_name
-        return self.s3_service.download_file(f"s3://{bucket}/{key}")
+        key = _temp_key(temp_id)
+        return self.s3_service.download_file(
+            f"s3://{self.s3_service.bucket_name}/{key}"
+        )
 
-    def delete_temp_file(self, principal: Principal, key: str) -> None:
-        """Delete a temporary file from S3."""
+    def delete_temp_file(self, principal: Principal, temp_id: str) -> None:
+        """Delete the temporary CSV of ``temp_id`` from S3."""
         self._require_manage(principal)
         self.s3_service.s3_client.delete_object(
-            Bucket=self.s3_service.bucket_name, Key=key
+            Bucket=self.s3_service.bucket_name, Key=_temp_key(temp_id)
         )
 
     # ==========================================================================

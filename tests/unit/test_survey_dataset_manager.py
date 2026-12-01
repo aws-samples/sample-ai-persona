@@ -4,6 +4,7 @@ DynamoDB and S3 are moto; ResourceLookup, DepartmentDirectory and AccessPolicy a
 (tests/unit/survey_world.py); the DuckDB processing (SurveyBatchService), agents and AI are mocks.
 """
 
+import re
 from unittest.mock import Mock
 
 import polars as pl
@@ -217,9 +218,9 @@ class TestManagementIsAdminOnly:
             lambda dm: dm.scope_dialog(MEMBER_A, "x"),
             lambda dm: dm.extract_segment_from_dwh(MEMBER_A, "条件", Mock()),
             lambda dm: dm.suggest_column_mapping(MEMBER_A, ["a"], {}),
-            lambda dm: dm.upload_temp_file(MEMBER_A, b"x", "temp/x.csv"),
-            lambda dm: dm.download_temp_file(MEMBER_A, "temp/x.csv"),
-            lambda dm: dm.delete_temp_file(MEMBER_A, "temp/x.csv"),
+            lambda dm: dm.upload_temp_file(MEMBER_A, b"x"),
+            lambda dm: dm.download_temp_file(MEMBER_A, "a" * 32),
+            lambda dm: dm.delete_temp_file(MEMBER_A, "a" * 32),
             lambda dm: dm.parse_csv_columns(MEMBER_A, b"a,b\n1,2"),
             lambda dm: dm.preview_system_prompt(MEMBER_A, b"a\n1", {"persona": "a"}),
             lambda dm: dm.ensure_manageable(MEMBER_A),
@@ -248,17 +249,59 @@ class TestManagementIsAdminOnly:
         names = {d.display_name for d in dm.import_scope_choices(ADMIN)}
         assert names == {"営業部", "企画部"}
 
-    def test_admin_temp_files_roundtrip(self, dm):
-        dm.upload_temp_file(ADMIN, b"a,b\n", "temp/x.csv")
-        assert dm.download_temp_file(ADMIN, "temp/x.csv") == b"a,b\n"
-        dm.delete_temp_file(ADMIN, "temp/x.csv")
-
     def test_admin_parses_columns_and_previews_the_prompt(self, dm):
         assert "columns" in dm.parse_csv_columns(ADMIN, b"name,age\nA,30\nB,25")
         prompt = dm.preview_system_prompt(
             ADMIN, b"persona\nhello", {"persona": "persona"}
         )
         assert "hello" in prompt
+
+
+class TestTempFilesAreNamedByAnIssuedId:
+    """The browser holds only the temp ID; the S3 key is built by the manager,
+    so a value sent back cannot name any other object of the bucket."""
+
+    def test_roundtrip_by_the_issued_id(self, dm, survey_world):
+        temp_id = dm.upload_temp_file(ADMIN, b"a,b\n")
+        assert re.fullmatch(r"[0-9a-f]{32}", temp_id)
+        assert _objects(survey_world, "persona-dataset/temp/") == [
+            f"persona-dataset/temp/{temp_id}.csv"
+        ]
+        assert dm.download_temp_file(ADMIN, temp_id) == b"a,b\n"
+        dm.delete_temp_file(ADMIN, temp_id)
+        assert _objects(survey_world, "persona-dataset/temp/") == []
+
+    def test_each_upload_gets_its_own_id(self, dm):
+        assert dm.upload_temp_file(ADMIN, b"a") != dm.upload_temp_file(ADMIN, b"a")
+
+    MALFORMED_IDS = [
+        "personas/secret.json",
+        "persona-dataset/temp/" + "a" * 32 + ".csv",
+        "../" + "a" * 29,
+        "A" * 32,
+        "a" * 31,
+        "a" * 33,
+        "",
+    ]
+
+    @pytest.fixture
+    def secret(self, survey_world):
+        client = survey_world.s3.s3_client
+        client.put_object(Bucket=BUCKET, Key="personas/secret.json", Body=b"{}")
+        return client
+
+    @pytest.mark.parametrize("temp_id", MALFORMED_IDS)
+    def test_download_of_a_malformed_id_is_rejected(self, dm, secret, temp_id):
+        with raises_code(SurveyDatasetValidationError, ErrorCode.REQUEST_INVALID):
+            dm.download_temp_file(ADMIN, temp_id)
+
+    @pytest.mark.parametrize("temp_id", MALFORMED_IDS)
+    def test_delete_of_a_malformed_id_is_rejected_and_keeps_objects(
+        self, dm, secret, temp_id
+    ):
+        with raises_code(SurveyDatasetValidationError, ErrorCode.REQUEST_INVALID):
+            dm.delete_temp_file(ADMIN, temp_id)
+        assert secret.get_object(Bucket=BUCKET, Key="personas/secret.json")
 
     def test_admin_downloads_nemotron(self, dm, survey_world, batch):
         batch.download_nemotron_dataset.return_value = b"parquet"

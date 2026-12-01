@@ -11,7 +11,6 @@ from typing import Any, Callable, Optional
 import json
 import logging
 import asyncio
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
@@ -356,7 +355,7 @@ async def _column_mapping(
     principal: Principal,
     *,
     filename: str,
-    temp_key: str,
+    temp_id: str,
     parsed: dict[str, Any],
     auto_mapping: dict[str, str],
     dataset_name: str,
@@ -371,7 +370,7 @@ async def _column_mapping(
         {
             "request": request,
             "filename": filename,
-            "temp_key": temp_key,
+            "temp_id": temp_id,
             "columns": parsed["columns"],
             "samples": parsed["samples"],
             "auto_mapping": auto_mapping,
@@ -407,14 +406,13 @@ async def upload_custom_step1(request: Request, file: UploadFile = File(...)) ->
         parsed = await _run(manager.parse_csv_columns, principal, content)
 
         # Temporarily store the CSV bytes in S3 (used after the mapping is confirmed)
-        temp_key = f"persona-dataset/temp/{uuid.uuid4().hex[:8]}-{file.filename}"
-        await _run(manager.upload_temp_file, principal, content, temp_key)
+        temp_id = await _run(manager.upload_temp_file, principal, content)
 
         return await _column_mapping(
             request,
             principal,
             filename=file.filename,
-            temp_key=temp_key,
+            temp_id=temp_id,
             parsed=parsed,
             auto_mapping=parsed["auto_mapping"],
             dataset_name=Path(file.filename).stem,
@@ -435,12 +433,12 @@ async def preview_persona_prompt(request: Request) -> Any:
     manager = get_dataset_manager()
     manager.ensure_manageable(principal)
     form = await request.form()
-    temp_key = str(form.get("temp_key", ""))
+    temp_id = str(form.get("temp_id", ""))
     column_mapping = _standard_mapping(form)
     extra_columns = _extra_columns(form)
 
     try:
-        csv_bytes = await _run(manager.download_temp_file, principal, temp_key)
+        csv_bytes = await _run(manager.download_temp_file, principal, temp_id)
         preview_text = await _run(
             manager.preview_system_prompt,
             principal,
@@ -475,7 +473,7 @@ async def _import(request: Request, *, dwh: bool) -> Any:
     manager = get_dataset_manager()
     manager.ensure_manageable(principal)
     form = await request.form()
-    temp_key = str(form.get("temp_key", ""))
+    temp_id = str(form.get("temp_id", ""))
     filename = str(form.get("filename", ""))
     name = str(form.get("dataset_name", "")).strip() or Path(filename).stem
     if dwh and not name:
@@ -485,7 +483,7 @@ async def _import(request: Request, *, dwh: bool) -> Any:
     scope = frozenset(str(g) for g in form.getlist("departments") if g)
 
     try:
-        csv_bytes = await _run(manager.download_temp_file, principal, temp_key)
+        csv_bytes = await _run(manager.download_temp_file, principal, temp_id)
         result = await _run(
             lambda: manager.upload_custom_dataset(
                 principal,
@@ -499,7 +497,7 @@ async def _import(request: Request, *, dwh: bool) -> Any:
         )
         # Delete the temporary file (best-effort: continue even if it fails)
         try:
-            await _run(manager.delete_temp_file, principal, temp_key)
+            await _run(manager.delete_temp_file, principal, temp_id)
         except Exception:
             logger.warning("Failed to delete a temporary upload", exc_info=True)
         context = await _persona_data_context(principal)
@@ -683,16 +681,15 @@ async def dwh_extract(request: Request) -> Any:
 
         try:
             result = future.result()
-            temp_key = f"persona-dataset/temp/dwh-{uuid.uuid4().hex[:8]}.csv"
-            await _run(
-                manager.upload_temp_file, principal, result["csv_bytes"], temp_key
+            temp_id = await _run(
+                manager.upload_temp_file, principal, result["csv_bytes"]
             )
 
             yield _survey_sse_event(
                 "complete",
                 json.dumps(
                     {
-                        "temp_key": temp_key,
+                        "temp_id": temp_id,
                         "dataset_name": result.get("suggested_name", "dwh_segment"),
                         "row_count": result["row_count"],
                         "columns": result["columns"],
@@ -727,11 +724,11 @@ async def dwh_preview(request: Request) -> Any:
     manager = get_dataset_manager()
     manager.ensure_manageable(principal)
     form = await request.form()
-    temp_key = str(form.get("temp_key", ""))
+    temp_id = str(form.get("temp_id", ""))
     dataset_name = str(form.get("dataset_name", ""))
 
     try:
-        csv_bytes = await _run(manager.download_temp_file, principal, temp_key)
+        csv_bytes = await _run(manager.download_temp_file, principal, temp_id)
         parsed = await _run(manager.parse_csv_columns, principal, csv_bytes)
 
         # LLM mapping proposal (standard columns + other columns)
@@ -747,7 +744,7 @@ async def dwh_preview(request: Request) -> Any:
             request,
             principal,
             filename=dataset_name + ".csv",
-            temp_key=temp_key,
+            temp_id=temp_id,
             parsed=parsed,
             auto_mapping=merged_mapping,
             dataset_name=dataset_name,

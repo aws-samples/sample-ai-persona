@@ -333,7 +333,7 @@ function handleDwhEvent(type, data, streamEl, progressTextEl, resultEl) {
 
 function showDwhPreview(result, resultEl) {
     const formData = new FormData();
-    formData.append('temp_key', result.temp_key);
+    formData.append('temp_id', result.temp_id);
     formData.append('dataset_name', result.dataset_name);
 
     fetch('/survey/persona-data/dwh-preview', {method: 'POST', body: formData, headers: {'X-Requested-With': 'XMLHttpRequest'}})
