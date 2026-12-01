@@ -259,7 +259,11 @@ class TestSettingsModalsUseSharedDialog:
         html = client.get("/settings/").text
 
         assert 'hx-post="/settings/knowledge-bases"' in html
-        assert "dialogClose" in html
+        # htmx eval is off, so closing after a save is the dialog's own setting, not hx-on
+        assert "data-dialog-close-on-success" in dialog_markup(
+            html, "kb-register-modal"
+        )
+        assert "hx-on" not in html
 
     def test_kb_register_offers_both_kb_types(self, aw, client):
         html = client.get("/settings/").text
@@ -295,6 +299,8 @@ class TestSettingsModalsUseSharedDialog:
         outer = dialog_markup(html, "edit-dataset-modal")
         assert "data-dialog-autoopen" in outer
         assert "data-dialog-remove-on-close" in outer
+        assert "data-dialog-close-on-success" in outer
+        assert "hx-on" not in html
         assert f'hx-put="/settings/datasets/{dataset.id}"' in html
         assert ".remove()" not in html
 
