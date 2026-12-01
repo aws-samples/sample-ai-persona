@@ -202,6 +202,8 @@ class TestDownloadCsvUrlCheck:
             "https://ec2-1-2-3-4.compute-1.amazonaws.com/a.csv",
             "https://bedrock-runtime.us-east-1.amazonaws.com/a.csv",
             "https://evil-s3.amazonaws.com/a.csv",
+            "https://s3-123.us-east-1.elb.amazonaws.com/a.csv",
+            "https://x.s3.compute-1.amazonaws.com/a.csv",
             "https://bucket.s3.amazonaws.com.attacker.example/a.csv",
             "https://169.254.170.2/v2/credentials/x",
             "file:///etc/passwd",
@@ -221,6 +223,8 @@ class TestDownloadCsvUrlCheck:
             "https://bucket.s3.amazonaws.com/a.csv",
             "https://s3.ap-northeast-1.amazonaws.com/bucket/a.csv",
             "https://s3.amazonaws.com/bucket/a.csv",
+            "https://bucket.s3-ap-northeast-1.amazonaws.com/a.csv",
+            "https://bucket.s3.us-gov-west-1.amazonaws.com/a.csv",
         ],
     )
     def test_s3_https_url_is_fetched_with_the_no_redirect_opener(self, url):

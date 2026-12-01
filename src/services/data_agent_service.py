@@ -37,10 +37,12 @@ class DataAgentServiceError(CodedError):
 
 #: S3 hosts a DataAgent signed URL may point at: virtual-hosted
 #: (``<bucket>.s3[.<region>].amazonaws.com``) or path-style
-#: (``s3[.<region>].amazonaws.com``). The URL comes from the agent, so any
-#: other ``*.amazonaws.com`` host (EC2 public DNS, other services) is refused.
+#: (``s3[.<region>].amazonaws.com``), with ``s3-<region>`` as the legacy form.
+#: Only a region may follow ``s3``: the URL comes from the agent, and a name
+#: such as ``s3-x.<region>.elb.amazonaws.com`` (a load balancer named ``s3``)
+#: or EC2 public DNS is not S3.
 _S3_HOST = re.compile(
-    r"(?:[a-z0-9][a-z0-9.-]*\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com"
+    r"(?:[a-z0-9][a-z0-9.-]*\.)?s3(?:[.-][a-z]{2}(?:-[a-z]+)+-[0-9]+)?\.amazonaws\.com"
 )
 
 
