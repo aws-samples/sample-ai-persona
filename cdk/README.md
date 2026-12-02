@@ -107,6 +107,7 @@ flowchart TB
 | `--region <リージョン>` | 東京（ap-northeast-1）以外にデプロイする（Edge は us-east-1） |
 | `--inference-scope jp` | 推論を国内に限る（下の「[推論の範囲](#推論の範囲inferencescope)」） |
 | `--allowed-ips <CIDR,CIDR>` | CloudFront の WAF で許可する送信元の IPv4 CIDR（カンマ区切り）。指定した場合は `parameters.ts` の `allowedIpAddresses` より優先される。**再デプロイのたびに付与が必要** |
+| `--allow-bpa-exclusion` | VPC Block Public Access が有効のとき、ALB のサブネットを除外にしてデプロイする（下の「[VPC Block Public Access がオンのアカウント](#vpc-block-public-access-がオンのアカウント)」） |
 | `--image-tag <タグ>` | 前の版に戻す（下の「[前の版に戻す](#前の版に戻す)」） |
 | `--restart-app` | Secrets Manager の秘密の値を書き換えたあとに、タスクを入れ替える |
 
@@ -186,6 +187,16 @@ aws cloudformation describe-stacks --stack-name AIPersonaDev-App --region ${REGI
 - Nemotron の Parquet を既定のキー（`persona-dataset/nemotron-personas-japan.parquet`）以外に置いたときは、`-c closedNemotronDatasetKey=<キー>` も毎回付けます（`deploy.sh` の `--nemotron-dataset-key` にあたります）
 - 再デプロイで付け忘れると、検証用 EC2・許可した CIDR・Resolver が消えます（[閉域構成ガイドの「再デプロイの注意」](../docs/closed_network.md#再デプロイの注意)）
 
+### VPC Block Public Access がオンのアカウント
+
+アカウントの VPC Block Public Access（VPC BPA）が有効の場合、CloudFront は内部 ALB のサブネットに VPC オリジンを作成・更新ができず、サブネットへの通信も通りません。App スタックは、指定があるときだけ ALB のサブネットを BPA の除外（`allow-bidirectional`）にし、VPC オリジンをそ作成します。
+
+- **方法 A:** `deploy.sh` が BPA の状態を確認します。有効なら影響を表示し、除外を作ってデプロイしてよいかを `[y/N]` で確認します。`y` 以外では、変更せず処理が止まります。確認を省略するときは `--allow-bpa-exclusion` を付けます。BPA が無効の場合は除外設定も作成しません。
+- **方法 B:** ステップ 4（App）に `-c vpcBpaExclusion=true` を付けます
+- BPA が有効の間は、再デプロイのたびに除外の指定が必要です（`deploy.sh` は毎回確認）。指定せずにデプロイすると除外設定が削除され、CloudFront からアプリへ通信できなくなります。
+- 組織のポリシーで除外が禁じられている（`ExclusionsAllowed` が `not-allowed`）ときは、除外を作成できません。`deploy.sh` はデプロイの前に止まります。組織の管理者に、ALB のサブネットの除外を許可するよう依頼してください
+- 閉域構成には CloudFront がないため、この確認も除外も対象外です。
+
 ### デプロイ後: 最初の admin を作る
 
 動作確認用の admin を 1 人作ります。方法 A では、`deploy.sh` の最後に、値を埋めたこのコマンドが表示されます。
@@ -219,6 +230,7 @@ CDK を変えたときは、デプロイの前にローカルの検査（`uv run
 ```bash
 cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=$(git rev-parse --short HEAD)
 # --allowed-ips でデプロイしている環境では -c allowedIpAddresses=<CIDR,CIDR> も付ける（付けないと IP 制限が消える差分が出る）
+# VPC Block Public Access がオンの環境では -c vpcBpaExclusion=true も付ける（付けないと除外が消える差分が出る）
 ```
 
 ### 前の版に戻す
@@ -226,7 +238,7 @@ cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=$(git rev-parse --short HEAD
 戻すのは **アプリのイメージだけ** です。CDK は今のコミットのまま、ECR にある前のイメージのタグを渡します。
 
 - **方法 A**: `./deploy.sh --image-tag <前のタグ>`（`--allowed-ips` や `--inference-scope` でデプロイしている環境では同じ引数も付ける。付けないと IP 制限が外れ、推論の範囲が戻る）
-- **方法 B**: ステップ 4 だけを `-c imageTag=<前のタグ>` で実行します
+- **方法 B**: ステップ 4 だけを `-c imageTag=<前のタグ>` で実行します（VPC Block Public Access がオンなら `-c vpcBpaExclusion=true` も付ける）
 
 注意:
 

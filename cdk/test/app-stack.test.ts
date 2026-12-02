@@ -323,6 +323,32 @@ describe('AppStack: CloudFront', () => {
     const origin = distribution().Origins[0];
     expect(origin.VpcOriginConfig.OriginReadTimeout).toBe(120);
   });
+
+  // CloudFront refuses to create or update a VPC origin whose subnets are under VPC Block
+  // Public Access, and drops traffic to them. The ALB subnets are excluded before the origin.
+  test('既定では VPC BPA の除外を作らない', () => {
+    template.resourceCountIs('AWS::EC2::VPCBlockPublicAccessExclusion', 0);
+  });
+
+  test('vpcBpaExclusion が true でも false でもなければ synth で止める', () => {
+    expect(() => build({ context: { vpcBpaExclusion: 'yes' } })).toThrow(/vpcBpaExclusion/);
+  });
+
+  test('vpcBpaExclusion=true なら ALB のサブネットごとに VPC BPA の除外（双方向）を作り、VPC オリジンはその後に作る', () => {
+    const { template } = build({ context: { vpcBpaExclusion: 'true' } });
+    const exclusions = template.findResources('AWS::EC2::VPCBlockPublicAccessExclusion');
+    const ids = Object.keys(exclusions);
+    const albSubnets = Object.values(template.findResources('AWS::ElasticLoadBalancingV2::LoadBalancer'))[0]
+      .Properties.Subnets;
+    expect(ids).toHaveLength(albSubnets.length);
+    for (const id of ids) {
+      expect(exclusions[id].Properties.InternetGatewayExclusionMode).toBe('allow-bidirectional');
+      expect(exclusions[id].Properties.VpcId).toBeUndefined();
+    }
+    expect(ids.map((id) => exclusions[id].Properties.SubnetId)).toEqual(expect.arrayContaining(albSubnets));
+    const origin = Object.values(template.findResources('AWS::CloudFront::VpcOrigin'))[0];
+    expect(origin.DependsOn).toEqual(expect.arrayContaining(ids));
+  });
 });
 
 describe('AppStack: ログとメトリクス', () => {

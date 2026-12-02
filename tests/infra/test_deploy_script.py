@@ -27,12 +27,15 @@ def _fake_tools(bin_dir: Path, calls: Path) -> None:
         fake.chmod(0o755)
 
 
-def _run(args: list[str], cwd: Path, path_prefix: Path) -> subprocess.CompletedProcess:
+def _run(
+    args: list[str], cwd: Path, path_prefix: Path, *, stdin: str = ""
+) -> subprocess.CompletedProcess:
     env = {"PATH": f"{path_prefix}:/usr/bin:/bin", "HOME": str(cwd), "LANG": "C.UTF-8"}
     return subprocess.run(
         ["bash", str(cwd / "deploy.sh"), *args],
         cwd=cwd,
         env=env,
+        input=stdin,
         capture_output=True,
         text=True,
         timeout=60,
@@ -220,11 +223,13 @@ def _ok_tools(
     resolver_ids: str = "",
     endpoint_az_count: str = "1",
     app_stack_exists: bool = True,
+    bpa: str = "off\tallowed",
 ) -> tuple[Path, Path]:
     """Fake tools that succeed; aws answers the closed-network guard's queries.
 
     resolver_ids and endpoint_az_count are what the deployed App reports
-    (empty resolver_ids means no Resolver Inbound Endpoint).
+    (empty resolver_ids means no Resolver Inbound Endpoint). bpa is the
+    account's VPC Block Public Access mode and whether exclusions are allowed.
     """
     calls = tmp_path / "ok-calls.log"
     calls.touch()
@@ -249,6 +254,7 @@ def _ok_tools(
         f'  *describe-stack-resources*Route53Resolver*) echo "{resolver_ids}" ;;\n'
         '  *describe-stack-resources*VPCEndpoint*) echo "vpce-1\tvpce-2" ;;\n'
         f'  *describe-vpc-endpoints*) echo "{endpoint_az_count}" ;;\n'
+        f'  *describe-vpc-block-public-access-options*) printf "{bpa}\\n" ;;\n'
         "  *) echo 123 ;;\n"
         "esac\n"
         "exit 0\n"
@@ -671,3 +677,91 @@ def test_closed_deploy_does_not_show_the_ip_restriction(workspace, tmp_path):
     result = _run(_CLOSED, repo, ok_bin)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "IP 制限:" not in result.stdout
+
+
+# VPC Block Public Access: with it on, CloudFront cannot create or update the VPC origin in the ALB
+# subnets. deploy.sh asks before passing -c vpcBpaExclusion=true (the CDK then excludes those subnets).
+
+_BPA_ON = "block-ingress\tallowed"
+
+
+def test_bpa_on_and_agreed_passes_the_exclusion_context(workspace, tmp_path):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path, bpa=_BPA_ON)
+    result = _run(["--image-tag", "abc1234"], repo, ok_bin, stdin="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "VPC Block Public Access" in result.stdout
+    deploys = _deploys(calls)
+    assert len(deploys) == 2
+    assert all("-c vpcBpaExclusion=true" in d for d in deploys)
+
+
+@pytest.mark.parametrize(
+    "answer", ["n\n", "", "yes please\n"], ids=["no", "eof", "other"]
+)
+def test_bpa_on_and_not_agreed_stops_before_any_cdk_call(workspace, tmp_path, answer):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path, bpa=_BPA_ON)
+    result = _run(["--image-tag", "abc1234"], repo, ok_bin, stdin=answer)
+    assert result.returncode != 0
+    assert "npx " not in calls.read_text()
+    assert "--allow-bpa-exclusion" in result.stdout + result.stderr
+
+
+def test_allow_bpa_exclusion_skips_the_question_and_is_kept_in_the_redeploy_command(
+    workspace, tmp_path
+):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path, bpa="block-bidirectional\tallowed")
+    result = _run(["--image-tag", "abc1234", "--allow-bpa-exclusion"], repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all("-c vpcBpaExclusion=true" in d for d in _deploys(calls))
+    redeploy = next(
+        line for line in result.stdout.splitlines() if line.startswith("再デプロイ")
+    )
+    assert redeploy.endswith("--allow-bpa-exclusion")
+
+
+@pytest.mark.parametrize(
+    "extra", [[], ["--allow-bpa-exclusion"]], ids=["plain", "flag"]
+)
+def test_bpa_off_passes_no_exclusion_context(workspace, tmp_path, extra):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path)
+    result = _run(["--image-tag", "abc1234", *extra], repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "vpcBpaExclusion" not in calls.read_text()
+
+
+def test_bpa_on_with_exclusions_not_allowed_stops_before_any_cdk_call(
+    workspace, tmp_path
+):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path, bpa="block-ingress\tnot-allowed")
+    result = _run(["--image-tag", "abc1234", "--allow-bpa-exclusion"], repo, ok_bin)
+    assert result.returncode != 0
+    assert "not-allowed" in result.stdout + result.stderr
+    assert "npx " not in calls.read_text()
+
+
+def test_closed_deploy_does_not_check_bpa(workspace, tmp_path):
+    repo, _, _ = workspace
+    ok_bin, calls = _ok_tools(tmp_path, bpa=_BPA_ON)
+    result = _run(_CLOSED, repo, ok_bin)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "block-public-access" not in calls.read_text()
+    assert "vpcBpaExclusion" not in calls.read_text()
+
+
+def test_allow_bpa_exclusion_is_refused_with_closed(workspace):
+    repo, bin_dir, calls = workspace
+    result = _run([*_CLOSED, "--allow-bpa-exclusion"], repo, bin_dir)
+    assert result.returncode != 0
+    assert "--allow-bpa-exclusion" in result.stdout + result.stderr
+    assert calls.read_text() == ""
+
+
+def test_help_lists_allow_bpa_exclusion(workspace):
+    repo, bin_dir, _ = workspace
+    result = _run(["--help"], repo, bin_dir)
+    assert "--allow-bpa-exclusion" in result.stdout
