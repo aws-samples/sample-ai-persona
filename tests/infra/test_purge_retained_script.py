@@ -6,6 +6,7 @@ arguments it is called with, to check that resources recovered from the deleted
 stack are removed, after confirmation, in the right order.
 """
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -86,16 +87,22 @@ def _fake_aws(
     deleted_stacks: bool = True,
     gone: tuple[str, ...] = (),
     fail_on: str = "",
+    versions: str = '{"Objects": [{"Key": "a.png", "VersionId": "v1"}], "Quiet": true}',
 ) -> None:
     """Install a fake aws CLI that records its arguments.
 
     describe-stacks succeeds only when ``stacks_exist``. list-stacks returns two deleted
     Data stacks (an old and a new one, with the same resources) and one App stack when
     ``deleted_stacks``. A probe naming an ID in ``gone`` fails with a not-found error.
-    A call containing ``fail_on`` exits 1; every other call succeeds.
+    A call containing ``fail_on`` exits 1; every other call succeeds. The first
+    list-object-versions prints ``versions``; a delete-objects given ``file://``
+    copies that file to ``bin_dir/delete-payload`` so the test can read it.
     """
     bin_dir.mkdir()
     listed = bin_dir / "versions-listed"
+    first_versions = bin_dir / "versions.json"
+    first_versions.write_text(versions)
+    payload_copy = bin_dir / "delete-payload"
     fail_case = f'  *"{fail_on}"*) exit 1 ;;\n' if fail_on else ""
     gone_cases = "".join(
         f'  *"{probe}"*"{rid}"*) echo "An error occurred (ResourceNotFoundException)" >&2; exit 254 ;;\n'
@@ -125,8 +132,11 @@ case "$*" in
       echo '{{"Objects": [], "Quiet": true}}'
     else
       touch "{listed}"
-      echo '{{"Objects": [{{"Key": "a.png", "VersionId": "v1"}}], "Quiet": true}}'
+      cat "{first_versions}"
     fi ;;
+  *"s3api delete-objects"*"--delete file://"*)
+    cp "$(echo "$*" | sed -E 's|.*--delete file://([^ ]+).*|\\1|')" "{payload_copy}"
+    echo None ;;
   *"s3api delete-objects"*) echo None ;;
   *"cognito-idp describe-user-pool"*) echo None ;;
   *"logs describe-log-groups"*) echo {log_count} ;;
@@ -271,6 +281,32 @@ def test_purge_deletes_in_a_safe_order(tmp_path):
     assert f"--key-id {KMS_KEY_ID} " in mutations[-1]
     assert "schedule-key-deletion" in mutations[-1]
     assert "--pending-window-in-days 7" in mutations[-1]
+
+
+def test_a_full_page_of_long_keys_is_passed_as_a_file(tmp_path):
+    # 1000 versions with keys as long as survey-runs/<id>/bodies/<record>.json make
+    # an indented JSON over the 128 KiB Linux limit for one argument, so the list
+    # must reach delete-objects through a file, not the command line.
+    objects = [
+        {
+            "Key": f"survey-runs/{'0' * 36}/bodies/{i:036d}.json",
+            "VersionId": f"{i:032d}",
+        }
+        for i in range(1000)
+    ]
+    versions = json.dumps({"Objects": objects, "Quiet": True}, indent=4)
+    assert len(versions.encode()) > 128 * 1024
+    bin_dir, calls = _aws(tmp_path, versions=versions)
+
+    result = _run([], tmp_path, bin_dir, stdin="AIPersonaDev\n")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    delete = next(
+        line for line in calls.read_text().splitlines() if "delete-objects" in line
+    )
+    assert "--delete file://" in delete
+    assert len(delete) < 4096
+    assert json.loads((bin_dir / "delete-payload").read_text()) == json.loads(versions)
 
 
 def test_a_resource_found_in_two_deleted_stacks_is_deleted_once(tmp_path):
