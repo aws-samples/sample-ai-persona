@@ -313,9 +313,11 @@ class TestCleanup:
         store.put_all([candidate])
         store.claim(candidate.candidate_id, "sub-a", "tok", NOW)
 
-        assert not store.delete(candidate.candidate_id, "other")
+        deleted = store.delete(candidate.candidate_id, "other")
+        assert not deleted
         assert store.get(candidate.candidate_id) is not None
-        assert store.delete(candidate.candidate_id, "tok")
+        deleted = store.delete(candidate.candidate_id, "tok")
+        assert deleted
         assert store.get(candidate.candidate_id) is None
 
     def test_mark_saved_needs_the_same_token(self, store):

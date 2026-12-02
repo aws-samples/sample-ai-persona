@@ -107,8 +107,10 @@ class TestVersionedWrite:
         first = session.update(access_token_enc="v1.access-2")
         second = session.update(access_token_enc="v1.access-3")
 
-        assert store.update_versioned(first, expected_version=1) is True
-        assert store.update_versioned(second, expected_version=1) is False
+        updated = store.update_versioned(first, expected_version=1)
+        assert updated is True
+        updated = store.update_versioned(second, expected_version=1)
+        assert updated is False
 
         stored = store.get(session.session_id_hash)
         assert stored.access_token_enc == "v1.access-2"
@@ -122,7 +124,8 @@ class TestVersionedWrite:
         cleared = session.update(roles=frozenset(), refresh_failing_since=None)
         assert cleared.roles == frozenset()
 
-        assert store.update_versioned(cleared, expected_version=1) is True
+        updated = store.update_versioned(cleared, expected_version=1)
+        assert updated is True
 
         stored = store.get(session.session_id_hash)
         assert stored.refresh_failing_since is None
@@ -134,13 +137,16 @@ class TestVersionedWrite:
         session = _session()
         store.put(session)
 
-        assert store.delete(session.session_id_hash, expected_version=5) is False
+        deleted = store.delete(session.session_id_hash, expected_version=5)
+        assert deleted is False
         assert store.get(session.session_id_hash) is not None
-        assert store.delete(session.session_id_hash, expected_version=1) is True
+        deleted = store.delete(session.session_id_hash, expected_version=1)
+        assert deleted is True
         assert store.get(session.session_id_hash) is None
 
         store.put(session)
-        assert store.delete(session.session_id_hash) is True
+        deleted = store.delete(session.session_id_hash)
+        assert deleted is True
         assert store.get(session.session_id_hash) is None
 
 

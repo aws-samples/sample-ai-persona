@@ -151,7 +151,8 @@ class TestTemplateAccess:
             data={"name": "x", "questions_json": _QUESTIONS},
         )
         assert response.status_code == 403
-        assert client.delete(f"/survey/templates/{shared.id}").status_code == 403
+        delete_response = client.delete(f"/survey/templates/{shared.id}")
+        assert delete_response.status_code == 403
 
     def test_unrelated_update_and_delete_are_404(self, aw, client):
         template = aw.template("c")
@@ -160,7 +161,8 @@ class TestTemplateAccess:
             data={"name": "x", "questions_json": _QUESTIONS},
         )
         assert response.status_code == 404
-        assert client.delete(f"/survey/templates/{template.id}").status_code == 404
+        delete_response = client.delete(f"/survey/templates/{template.id}")
+        assert delete_response.status_code == 404
         assert aw.world.template_store.get(template.id) is not None
 
     def test_create_records_me_as_the_owner(self, aw, client):
@@ -180,7 +182,8 @@ class TestTemplateAccess:
         )
         assert response.status_code == 200
         assert aw.world.template_store.get(template.id).name == "新"
-        assert client.delete(f"/survey/templates/{template.id}").status_code == 200
+        delete_response = client.delete(f"/survey/templates/{template.id}")
+        assert delete_response.status_code == 200
         assert aw.world.template_store.get(template.id) is None
 
     def test_image_that_cannot_be_attached_is_not_found(self, aw, client):
@@ -394,7 +397,8 @@ class TestResults:
 
     def test_shared_reader_cannot_delete_or_generate(self, aw, client):
         survey = self._shared(aw)
-        assert client.delete(f"/survey/results/{survey.id}").status_code == 403
+        delete_response = client.delete(f"/survey/results/{survey.id}")
+        assert delete_response.status_code == 403
         response = client.post(
             f"/survey/results/{survey.id}/report/generate",
             headers={"X-Requested-With": "XMLHttpRequest"},
@@ -550,7 +554,8 @@ class TestResults:
 
     def test_owner_deletes(self, aw, client):
         survey = aw.survey()
-        assert client.delete(f"/survey/results/{survey.id}").status_code == 200
+        response = client.delete(f"/survey/results/{survey.id}")
+        assert response.status_code == 200
         assert aw.world.survey_store.get(survey.id) is None
 
     def test_deleting_a_running_survey_stops_it_and_wakes_the_runner(self, aw, client):
@@ -558,7 +563,8 @@ class TestResults:
         arn = "arn:aws:states:r:1:execution:sm:x"
         survey = aw.survey(status="running", execution_arn=arn)
 
-        assert client.delete(f"/survey/results/{survey.id}").status_code == 200
+        response = client.delete(f"/survey/results/{survey.id}")
+        assert response.status_code == 200
 
         aw.runner.stop_execution.assert_called_once_with(arn)
         aw.runner_loop.wake.assert_called_once_with()
@@ -693,9 +699,8 @@ class TestPersonaData:
     def test_admin_deletes_by_id(self, aw, client):
         data = aw.world.custom_data("消す")
         _as(client, ADMIN_USER)
-        assert (
-            client.delete(f"/survey/persona-data/custom/{data.id}").status_code == 200
-        )
+        response = client.delete(f"/survey/persona-data/custom/{data.id}")
+        assert response.status_code == 200
         assert aw.world.custom_store.get(data.id) is None
 
 

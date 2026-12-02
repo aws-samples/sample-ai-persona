@@ -124,14 +124,17 @@ class TestDelete:
         store.put(_dataset("p1", "d1"))
         store.put(_dataset("p2", "d1"))
 
-        assert store.delete("p1", "DATASET#d1")
+        deleted = store.delete("p1", "DATASET#d1")
+        assert deleted
         assert store.list_for_persona("p1") == []
         assert [b.persona_id for b in store.list_for_persona("p2")] == ["p2"]
 
     def test_delete_of_a_missing_binding_is_false(self, store):
         store.put(_dataset("p2", "d1"))
-        assert not store.delete("p1", "DATASET#d1")
-        assert not store.delete("p1", KB_TARGET_KEY)
+        deleted = store.delete("p1", "DATASET#d1")
+        assert not deleted
+        deleted = store.delete("p1", KB_TARGET_KEY)
+        assert not deleted
 
     def test_delete_all_removes_every_binding(self, store):
         for i in range(30):  # more than one batch of 25

@@ -74,8 +74,10 @@ class TestAdminScreens:
         bindings = aw.world.binding_store
         bindings.put(PersonaBinding.for_dataset("p1", dataset.id, now=datetime.now()))
         bindings.put(PersonaBinding.for_kb("p1", kb.id, now=datetime.now()))
-        assert client.delete(f"/settings/datasets/{dataset.id}").status_code == 200
-        assert client.delete(f"/settings/knowledge-bases/{kb.id}").status_code == 200
+        response = client.delete(f"/settings/datasets/{dataset.id}")
+        assert response.status_code == 200
+        response = client.delete(f"/settings/knowledge-bases/{kb.id}")
+        assert response.status_code == 200
         assert aw.world.dataset_store.get(dataset.id, consistent=True) is None
         assert aw.world.kb_store.get(kb.id, consistent=True) is None
         assert bindings.list_for_persona("p1") == []

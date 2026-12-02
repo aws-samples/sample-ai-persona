@@ -2138,7 +2138,8 @@ class TestPersonaDetailAuthz:
     )
     def test_delete(self, client, world, who, expected):
         world.add("p1", A_SUB, {"sales"})
-        assert _login(client, who).delete("/persona/p1").status_code == expected
+        response = _login(client, who).delete("/persona/p1")
+        assert response.status_code == expected
 
     @staticmethod
     def _delete_from_list(client, persona_id: str):
