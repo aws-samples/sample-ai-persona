@@ -220,10 +220,21 @@ fi
 
 # ===== Purge =====
 empty_versioned_bucket() {
+  # Linux caps one command-line argument at 128 KiB, and a page of 1000 long keys
+  # (survey-runs/<id>/bodies/<record>.json) is larger, so the list goes to delete-objects as a file.
+  local bucket="$1" region="$2" payload_file status
+  payload_file=$(mktemp) || return 1
+  status=0
+  empty_versioned_bucket_pages "${bucket}" "${region}" "${payload_file}" || status=$?
+  rm -f "${payload_file}"
+  return "${status}"
+}
+
+empty_versioned_bucket_pages() {
   # Remove all versions and delete markers 1000 at a time (a versioned bucket is not emptied by s3 rm).
   # delete-objects exits 0 even if individual deletions fail; failures appear only in the response Errors.
   # Missing them would loop on the same objects forever, so stop with the reason if there is even one.
-  local bucket="$1" region="$2" payload errors
+  local bucket="$1" region="$2" payload_file="$3" payload errors
   while true; do
     payload=$(aws s3api list-object-versions --bucket "${bucket}" --region "${region}" \
       --max-keys 1000 --no-paginate --output json \
@@ -232,7 +243,9 @@ empty_versioned_bucket() {
     if ! grep -q '"Key"' <<< "${payload}"; then
       return 0
     fi
-    errors=$(aws s3api delete-objects --bucket "${bucket}" --region "${region}" --delete "${payload}" \
+    printf '%s' "${payload}" > "${payload_file}" || return 1
+    errors=$(aws s3api delete-objects --bucket "${bucket}" --region "${region}" \
+      --delete "file://${payload_file}" \
       --query 'Errors[].[Code, Key, Message]' --output text) || return 1
     if [[ -n "${errors}" && "${errors}" != "None" ]]; then
       log_error "${bucket} のオブジェクトを削除できませんでした（先頭 10 件: コード キー 理由）"
