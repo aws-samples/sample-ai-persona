@@ -404,12 +404,16 @@ def _document_files(run_tag: str) -> list[dict]:
 
     pdf = pdf_bytes(
         [
-            "Interview with customer A (30s, woman, office worker).\n"
-            "Value: spending the weekend with her family matters most to her.\n"
-            "Pain: waiting thirty minutes at the counter after work is too long.",
+            (
+                "Interview with customer A (30s, woman, office worker).\n"
+                "Value: spending the weekend with her family matters most to her.\n"
+                "Pain: waiting thirty minutes at the counter after work is too long."
+            ),
             "",
-            "Goal: she wants to finish her shopping within twenty minutes.\n"
-            "Behavior: she checks reviews on her phone before deciding.",
+            (
+                "Goal: she wants to finish her shopping within twenty minutes.\n"
+                "Behavior: she checks reviews on her phone before deciding."
+            ),
         ]
     )
     docx = docx_bytes(

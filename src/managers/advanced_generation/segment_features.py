@@ -46,7 +46,6 @@ DERIVED_SLOTS = 3
 MIN_DIFFERENCE = 0.05
 #: The smallest effect that is a trait: 0.2 spreads (Cohen's small effect).
 MIN_EFFECT = 0.2
-_DIGITS = 3
 _KINDS = frozenset({"mean", "share", "derived"})
 
 
@@ -63,7 +62,7 @@ def _number(value: Any) -> Optional[float]:
             return None
     else:
         return None
-    return number if number == number and abs(number) != float("inf") else None
+    return number if math.isfinite(number) else None
 
 
 def _numbers(value: Any) -> Iterator[float]:
