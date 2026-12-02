@@ -1711,7 +1711,8 @@ class TestEmitAndFinalize:
         by_key = {s["segment_key"]: s["features"] for s in result["segments"]}
         score = next(f for f in by_key["young"] if f["name"] == "score")
         # twice the age says what the age says: the app shows one of them
-        assert score.pop("twin") == "age"
+        popped = score.pop("twin")
+        assert popped == "age"
         assert score == {
             "name": "score",
             "kind": "derived",

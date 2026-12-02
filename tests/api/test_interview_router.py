@@ -454,7 +454,8 @@ class TestSaveAndEnd:
 
     def test_end_makes_the_session_unusable(self, iw, client):
         session = iw.start("p1")
-        assert client.delete(f"/interview/{session.id}").status_code == 200
+        response = client.delete(f"/interview/{session.id}")
+        assert response.status_code == 200
         assert client.get(f"/interview/{session.id}/status").status_code == 404
 
     def test_status(self, iw, client):

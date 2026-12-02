@@ -287,14 +287,16 @@ class TestDelete:
     def test_deletes_the_record_and_the_reservation(self, store, client):
         data = _data()
         store.put_new(data)
-        assert store.delete(data.id, data.name) is True
+        deleted = store.delete(data.id, data.name)
+        assert deleted is True
         assert store.get(data.id) is None
         assert _raw(client, reservation_id(data.name)) is None
         # The same name can be registered again
         store.put_new(_data())
 
     def test_missing_record_is_false(self, store):
-        assert store.delete("2b0f8d2e-0000-4000-8000-000000000000", "x") is False
+        deleted = store.delete("2b0f8d2e-0000-4000-8000-000000000000", "x")
+        assert deleted is False
 
 
 class TestFailures:

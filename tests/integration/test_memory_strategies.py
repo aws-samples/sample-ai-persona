@@ -332,7 +332,8 @@ def test_delete_removes_a_record_of_the_actor(strategy, stub):
     )
     stub.add_response("delete_memory_record", {"memoryRecordId": rid("r1")}, params)
 
-    assert strategy.delete("p1", rid("r1")) is True
+    deleted = strategy.delete("p1", rid("r1"))
+    assert deleted is True
 
 
 @pytest.mark.parametrize("other", ["p2", "p10"])
@@ -341,12 +342,14 @@ def test_delete_refuses_a_record_of_another_actor(strategy, stub, other):
     stub.add_response(
         "get_memory_record", _record(strategy, rid("r1"), _prefix(strategy, other))
     )
-    assert strategy.delete("p1", rid("r1")) is False
+    deleted = strategy.delete("p1", rid("r1"))
+    assert deleted is False
 
 
 def test_delete_of_a_missing_record_is_false(strategy, stub):
     _error(stub, "get_memory_record", "ResourceNotFoundException")
-    assert strategy.delete("p1", rid("r1")) is False
+    deleted = strategy.delete("p1", rid("r1"))
+    assert deleted is False
 
 
 def test_delete_api_error_is_wrapped(strategy, stub):
@@ -473,7 +476,8 @@ def test_semantic_without_strategy_id_is_inert(monkeypatch):
     assert strategy._client is None
     assert strategy.retrieve("p1", "q") == []
     assert strategy.list_all("p1") == []
-    assert strategy.delete("p1", rid("r1")) is False
+    deleted = strategy.delete("p1", rid("r1"))
+    assert deleted is False
     with pytest.raises(MemoryOperationError):
         strategy.save("p1", "d1", "x")
     with pytest.raises(MemoryOperationError):

@@ -338,7 +338,8 @@ class TestStrategyDeleteUsesTheActor:
             "memoryRecord": {"namespaces": ["/strategies/st-1/actors/p2"]}
         }
 
-        assert strategy.delete(actor_id="p1", memory_id=_record_id(7)) is False
+        deleted = strategy.delete(actor_id="p1", memory_id=_record_id(7))
+        assert deleted is False
         strategy._client.delete_memory_record.assert_not_called()
 
     @pytest.mark.parametrize("strategy_class", [SummaryStrategy, SemanticStrategy])
@@ -351,7 +352,8 @@ class TestStrategyDeleteUsesTheActor:
             "memoryRecord": {"namespaces": ["/strategies/st-1/actors/p1/sessions/d"]}
         }
 
-        assert strategy.delete(actor_id="p1", memory_id=_record_id(8)) is True
+        deleted = strategy.delete(actor_id="p1", memory_id=_record_id(8))
+        assert deleted is True
         strategy._client.delete_memory_record.assert_called_once_with(
             memoryId=MEMORY_ID, memoryRecordId=_record_id(8)
         )

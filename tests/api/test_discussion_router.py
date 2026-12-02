@@ -951,12 +951,14 @@ class TestManageOnly:
 
     def test_owner_deletes(self, aw, client):
         discussion = aw.discussion()
-        assert client.delete(f"/discussion/{discussion.id}").status_code == 200
+        response = client.delete(f"/discussion/{discussion.id}")
+        assert response.status_code == 200
         assert discussion.id not in aw.world.store.bodies
 
     def test_unrelated_delete_is_not_found(self, aw, client):
         discussion = aw.discussion(STRANGER)
-        assert client.delete(f"/discussion/{discussion.id}").status_code == 404
+        response = client.delete(f"/discussion/{discussion.id}")
+        assert response.status_code == 404
 
     def test_shared_reader_cannot_regenerate(self, aw, client):
         discussion = aw.discussion(PEER, shared_with=("sales",))
@@ -999,7 +1001,8 @@ class TestManageOnly:
             ).status_code
             == 403
         )
-        assert client.delete(f"{base}/{report.report_id}").status_code == 403
+        response = client.delete(f"{base}/{report.report_id}")
+        assert response.status_code == 403
         assert aw.world.store.bodies[discussion.id]["report_count"] == 1
 
     @pytest.mark.parametrize("operation", ["update", "delete"])

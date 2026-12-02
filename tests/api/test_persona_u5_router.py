@@ -401,7 +401,8 @@ def test_avatar_change_needs_manage_access(client, u5, who, expected):
     pid = u5.persona.id
     client = _as(client, who)
 
-    assert client.delete(f"/persona/{pid}/avatar").status_code == expected
+    response = client.delete(f"/persona/{pid}/avatar")
+    assert response.status_code == expected
     upload = client.post(
         f"/persona/{pid}/avatar",
         files={"file": ("a.png", BytesIO(b"png"), "image/png")},

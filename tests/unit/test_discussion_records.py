@@ -559,7 +559,8 @@ class TestDelete:
     def test_body_then_messages_reports_and_files(self, records, store, files):
         saved = _saved(records, documents=[_doc()])
         records.save_report(OWNER, saved.id, "summary", "内容", None)
-        assert records.delete(OWNER, saved.id) is True
+        deleted = records.delete(OWNER, saved.id)
+        assert deleted is True
         assert saved.id not in store.bodies
         assert saved.id not in store.messages and saved.id not in store.reports
         files.delete_attached.assert_called_once_with("discussion", saved.id, ["f1"])
@@ -587,7 +588,8 @@ class TestDelete:
         store.fail["delete_messages"] = [DiscussionStoreError("x")] * 3
         store.fail["delete_reports"] = [DiscussionStoreError("x")]
         files.delete_attached.return_value = ["f1"]
-        assert records.delete(OWNER, saved.id) is True
+        deleted = records.delete(OWNER, saved.id)
+        assert deleted is True
         failed = logs.events("discussion.cleanup_failed")
         assert {f["step"] for f in failed} == {"messages", "files"}
         assert all(f["discussion_id"] == saved.id for f in failed)
@@ -602,7 +604,8 @@ class TestDelete:
             "created_at": "2026-01-01T00:00:00",
             "messages": [],
         }
-        assert records.delete(ADMIN, "old") is True
+        deleted = records.delete(ADMIN, "old")
+        assert deleted is True
         assert "old" not in store.bodies
 
 

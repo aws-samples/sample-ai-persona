@@ -58,8 +58,10 @@ def test_only_the_first_versioned_writer_wins():
     store.put(session)
 
     first = session.update(roles=frozenset({Role.ADMIN}))
-    assert store.update_versioned(first, expected_version=1) is True
-    assert store.update_versioned(session.update(), expected_version=1) is False
+    updated = store.update_versioned(first, expected_version=1)
+    assert updated is True
+    updated = store.update_versioned(session.update(), expected_version=1)
+    assert updated is False
     assert store.get(session.session_id_hash).roles == frozenset({Role.ADMIN})
 
 
@@ -68,8 +70,10 @@ def test_delete_respects_the_version():
     session = _session()
     store.put(session)
 
-    assert store.delete(session.session_id_hash, expected_version=3) is False
-    assert store.delete(session.session_id_hash, expected_version=1) is True
+    deleted = store.delete(session.session_id_hash, expected_version=3)
+    assert deleted is False
+    deleted = store.delete(session.session_id_hash, expected_version=1)
+    assert deleted is True
     assert store.get(session.session_id_hash) is None
 
 
