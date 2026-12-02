@@ -75,6 +75,8 @@ export class FargateAppService extends Construct {
   public readonly container: ecs.ContainerDefinition;
   public readonly taskDefinition: ecs.FargateTaskDefinition;
   public readonly loadBalancer: elbv2.ApplicationLoadBalancer;
+  /** Subnets of the internal ALB (where a CloudFront VPC origin places its endpoints). */
+  public readonly loadBalancerSubnets: ec2.ISubnet[];
   public readonly loadBalancerSecurityGroup: ec2.SecurityGroup;
   /** Task SG (created by FargateService for public, created without egress for closed). */
   public readonly taskSecurityGroup: ec2.ISecurityGroup;
@@ -113,6 +115,7 @@ export class FargateAppService extends Construct {
       securityGroup: this.loadBalancerSecurityGroup,
       idleTimeout: Duration.seconds(300),
     });
+    this.loadBalancerSubnets = vpc.selectSubnets(privateSubnets).subnets;
     const listener =
       ingress.kind === 'cloudfront'
         ? this.loadBalancer.addListener('Http', {

@@ -28,6 +28,10 @@
 #                      IPv4 CIDRs (comma-separated) allowed through the CloudFront WAF; public Stage only
 #                      (-c allowedIpAddresses=<CIDRS>). Defaults to allowedIpAddresses in parameters.ts.
 #                      Pass it on every redeploy: leaving it out goes back to the parameters.ts value
+#   --allow-bpa-exclusion
+#                      When account-level VPC Block Public Access is on, exclude the internal ALB subnets
+#                      (-c vpcBpaExclusion=true) without asking. Without it the script asks first and
+#                      stops on anything but y. Public Stage only
 #
 # Closed network (Stage AIPersonaDevClosed; Data and App stacks; does not touch the public Stage):
 #   ./deploy.sh --closed --certificate-arn <ACM certificate ARN> --domain-name <FQDN> \
@@ -42,9 +46,11 @@
 #   Without --certificate-arn and --domain-name, usage is printed and the script exits before touching AWS.
 #
 # Before running: pass the local checks (pytest, ruff, mypy, CDK checks) and run
-#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag> [-c allowedIpAddresses=<CIDRS>]
-#   (add the -c allowedIpAddresses part when deploying with --allowed-ips; without it the diff shows the
-#   IP restriction being removed)
+#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag> [-c allowedIpAddresses=<CIDRS>] \
+#     [-c vpcBpaExclusion=true]
+#   (add the -c allowedIpAddresses part when deploying with --allowed-ips, and -c vpcBpaExclusion=true
+#   when VPC Block Public Access is on; without them the diff shows the IP restriction or the
+#   exclusions being removed)
 # to confirm no stateful resource is replaced.
 #
 # Does not touch v0 stacks (AIPersona-dev etc.). See the README for keeping v0 running.
@@ -73,6 +79,8 @@ CLOSED_OPTION_GIVEN=""
 INFERENCE_SCOPE=""
 INFERENCE_SCOPE_GIVEN=false
 ALLOWED_IPS=""
+ALLOW_BPA_EXCLUSION=false
+BPA_EXCLUSION=false
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -103,6 +111,10 @@ usage() {
                      例 203.0.113.0/24,198.51.100.1/32）。それ以外からは 403 になる。公開の Stage だけ。
                      省略時は parameters.ts の allowedIpAddresses（既定はなし）。再デプロイのたびに
                      付ける（付け忘れると parameters.ts の値に戻り、既定では IP 制限が外れる）
+  --allow-bpa-exclusion
+                     アカウントの VPC Block Public Access がオンのとき、確認なしで内部 ALB の
+                     サブネットを除外にしてデプロイする（CloudFront の VPC オリジンに必要）。
+                     付けなければ、オンのときにデプロイしてよいかを聞く。公開の Stage だけ
   -h, --help         この説明を出す
 
 閉域構成（Stage AIPersonaDevClosed。公開の Stage には触れない）:
@@ -152,6 +164,7 @@ while [[ $# -gt 0 ]]; do
       ALLOWED_IPS="${2//[[:space:]]/}"
       [[ -n "${ALLOWED_IPS//,/}" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください（受け取った値: '$2'）"; exit 1; }
       shift 2 ;;
+    --allow-bpa-exclusion) ALLOW_BPA_EXCLUSION=true; shift ;;
     --closed) CLOSED=true; shift ;;
     --certificate-arn)
       [[ $# -ge 2 ]] || { log_error "--certificate-arn には証明書の ARN を指定してください"; exit 1; }
@@ -207,6 +220,10 @@ if [[ "${CLOSED}" == "true" && -n "${ALLOWED_IPS}" ]]; then
   exit 1
 fi
 
+if [[ "${CLOSED}" == "true" && "${ALLOW_BPA_EXCLUSION}" == "true" ]]; then
+  log_error "--allow-bpa-exclusion は公開の Stage だけで使えます（閉域には CloudFront がありません）"
+  exit 1
+fi
 # Validate closed-network values before touching AWS; public usage is unchanged.
 if [[ "${CLOSED}" == "false" && -n "${CLOSED_OPTION_GIVEN}" ]]; then
   log_error "${CLOSED_OPTION_GIVEN} は --closed と一緒に使ってください"
@@ -367,6 +384,47 @@ if [[ "${CLOSED}" == "true" ]]; then
   fi
 fi
 
+# ===== Public Stage: VPC Block Public Access =====
+# With account-level VPC BPA on, CloudFront cannot create or update the VPC origin in the internal
+# ALB subnets and drops its traffic. Excluding those subnets relaxes an account guardrail, so ask
+# (or require --allow-bpa-exclusion) before passing -c vpcBpaExclusion=true. The context is passed on
+# every deploy while BPA is on; omitting it would delete the exclusions and cut CloudFront off.
+if [[ "${CLOSED}" == "false" ]]; then
+  bpa_state=$(aws ec2 describe-vpc-block-public-access-options --region "${REGION}" \
+    --query "VpcBlockPublicAccessOptions.[InternetGatewayBlockMode,ExclusionsAllowed]" \
+    --output text 2>/dev/null || true)
+  read -r bpa_mode bpa_exclusions_allowed <<< "${bpa_state}"
+  case "${bpa_mode:-}" in
+    block-ingress|block-bidirectional)
+      log_warn "このアカウントのリージョン ${REGION} で VPC Block Public Access がオンです（${bpa_mode}）"
+      if [[ "${bpa_exclusions_allowed:-}" == "not-allowed" ]]; then
+        log_error "除外が許可されていません（ExclusionsAllowed: not-allowed。組織のポリシーで管理されています）"
+        log_error "CloudFront の VPC オリジンを作れないため、組織の管理者に除外の許可を依頼してください"
+        exit 1
+      fi
+      echo "  CloudFront の VPC オリジンは、BPA の対象のサブネットに作れず、通信も届きません。"
+      echo "  デプロイを続けると、App スタックが内部 ALB のサブネットを BPA の除外（allow-bidirectional）にします。"
+      echo "  このサブネットはインターネットゲートウェイへの経路を持たず、ALB は CloudFront からの接続だけを"
+      echo "  受け付けるため、インターネットから直接は届きません。除外は App スタックを削除すると消えます。"
+      if [[ "${ALLOW_BPA_EXCLUSION}" == "true" ]]; then
+        log_info "--allow-bpa-exclusion のため、確認せずに除外を作ります"
+      else
+        bpa_answer=""
+        read -r -p "ALB のサブネットを除外にしてデプロイしますか？ [y/N]: " bpa_answer || true
+        if [[ "${bpa_answer}" != "y" && "${bpa_answer}" != "Y" ]]; then
+          log_error "デプロイを中止しました（AWS は変えていません）。確認なしで進めるには --allow-bpa-exclusion を付けます"
+          exit 1
+        fi
+      fi
+      BPA_EXCLUSION=true
+      ;;
+    off) ;;
+    *)
+      log_warn "VPC Block Public Access の状態を確かめられませんでした（除外は作らずに続けます）"
+      ;;
+  esac
+fi
+
 # ===== Step 1: CDK setup =====
 log_step "Step 1: CDK の依存のインストールと bootstrap"
 cd "${PROJECT_ROOT}/cdk"
@@ -393,6 +451,9 @@ fi
 # The CDK synth validates the CIDRs.
 if [[ -n "${ALLOWED_IPS}" ]]; then
   CDK_CONTEXT+=(-c "allowedIpAddresses=${ALLOWED_IPS}")
+fi
+if [[ "${BPA_EXCLUSION}" == "true" ]]; then
+  CDK_CONTEXT+=(-c "vpcBpaExclusion=true")
 fi
 if [[ "${CLOSED}" == "true" ]]; then
   # The closed Stage is created only when this context is present (cdk/lib/dev-stage.ts)
@@ -524,6 +585,7 @@ else
   PUBLIC_ARGS=""
   [[ "${INFERENCE_SCOPE_GIVEN}" == "false" ]] || PUBLIC_ARGS+=" --inference-scope ${INFERENCE_SCOPE}"
   [[ -z "${ALLOWED_IPS}" ]] || PUBLIC_ARGS+=" --allowed-ips ${ALLOWED_IPS}"
+  [[ "${ALLOW_BPA_EXCLUSION}" == "false" ]] || PUBLIC_ARGS+=" --allow-bpa-exclusion"
   echo "再デプロイ（コードを更新したとき）: ./deploy.sh${PUBLIC_ARGS}"
   echo "前の版に戻す:                       ./deploy.sh${PUBLIC_ARGS} --image-tag <前のタグ>"
   echo "秘密を書き換えたあと:               ./deploy.sh --restart-app"

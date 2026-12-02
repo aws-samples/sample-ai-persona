@@ -451,6 +451,7 @@ describe('閉域の Stage AIPersonaDevClosed（検証用 EC2 あり・許可 CID
   test('CloudFront・VPC オリジン・Managed Login のブランディング・Cognito のドメインを作らない（BR5.5、BR3.1）', () => {
     appStack.resourceCountIs('AWS::CloudFront::Distribution', 0);
     appStack.resourceCountIs('AWS::CloudFront::VpcOrigin', 0);
+    appStack.resourceCountIs('AWS::EC2::VPCBlockPublicAccessExclusion', 0);
     appStack.resourceCountIs('AWS::Cognito::ManagedLoginBranding', 0);
     data.resourceCountIs('AWS::Cognito::UserPoolDomain', 0);
   });

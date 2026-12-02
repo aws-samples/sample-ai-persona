@@ -493,10 +493,27 @@ export class AppStack extends Stack {
     };
   }
 
+  /**
+   * Whether `-c vpcBpaExclusion=true` asks to exclude the ALB subnets from VPC Block Public Access
+   * (deploy.sh passes it after the operator agrees). Absent means false; other values stop the synth.
+   */
+  private vpcBpaExclusionRequested(): boolean {
+    const raw = this.node.tryGetContext('vpcBpaExclusion');
+    if (raw === undefined || raw === null) {
+      return false;
+    }
+    const value = String(raw);
+    if (value !== 'true' && value !== 'false') {
+      throw new Error(`vpcBpaExclusion は true か false を指定する（受け取った値: "${value}"）`);
+    }
+    return value === 'true';
+  }
+
   /** Public entry: CloudFront (VPC origin) and the Managed Login app client. */
   private createPublicEntry(app: FargateAppService, data: DataStack, webAclArn?: string): AppEntry {
     const cdn = new CloudFrontDistribution(this, 'CloudFront', {
       loadBalancer: app.loadBalancer,
+      ...(this.vpcBpaExclusionRequested() ? { bpaExclusionSubnets: app.loadBalancerSubnets } : {}),
       webAclArn,
     });
     return {
