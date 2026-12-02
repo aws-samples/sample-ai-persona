@@ -8,6 +8,9 @@ import {
 } from '../lib/deployment-profile';
 import { ClosedStageParameters, closedDevParameter, devParameter, prodParameter } from '../parameters';
 
+// Escape every regex metacharacter so a test value is matched literally
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
 // Defaults per scope. The same values are written in tests/unit/test_model_registry.py;
 // changing one makes both tests fail
 const GLOBAL_DEFAULTS = {
@@ -131,7 +134,7 @@ describe('resolveDeploymentProfile: 検査（BR1.4、BR1.6〜BR1.8）', () => {
   test.each(['10.10.0.0', '10.10.0.0/33', '300.1.1.1/32', '::/0', 'abc'])(
     '誤った CIDR %p はエラー（BR1.7）',
     (cidr) => {
-      expect(() => resolveClosed({ allowedCidrs: [cidr] })).toThrow(new RegExp(`closedAllowedCidrs.*${cidr.replace(/[./]/g, '\\$&')}`));
+      expect(() => resolveClosed({ allowedCidrs: [cidr] })).toThrow(new RegExp(`closedAllowedCidrs.*${escapeRegExp(cidr)}`));
     },
   );
 
@@ -369,7 +372,7 @@ describe('resolveDeploymentProfile: 推論の範囲の決定と検査（閉域�
   });
 
   test.each(GPT_MODEL_IDS)('jp で GPT モデルの ID %p を明示したらエラー（公開・閉域）', (id) => {
-    const escaped = id.replace(/\./g, '\\.');
+    const escaped = escapeRegExp(id);
     expect(() => resolvePublic({ inferenceScope: 'jp', agentModelId: id })).toThrow(
       new RegExp(`agentModelId.*"${escaped}".*国内の推論プロファイル`),
     );
@@ -485,14 +488,14 @@ describe('resolveDeploymentProfile: Resolver Inbound Endpoint（閉域対応 U2 
 
   test.each(['10.0.0.0', '10.0.0.0/33', 'fd00::/8', 'abc'])('IPv4 の CIDR でない %p はエラー（BR3.2）', (cidr) => {
     expect(() => resolveClosed({ createResolverEndpoint: true, resolverAllowedCidrs: [cidr] })).toThrow(
-      new RegExp(`closedResolverAllowedCidrs.*${cidr.replace(/[./]/g, '\\$&')}.*IPv4`),
+      new RegExp(`closedResolverAllowedCidrs.*${escapeRegExp(cidr)}.*IPv4`),
     );
   });
 
   test.each(['0.0.0.0/0', '10.0.0.0/0', '0.0.0.0/00'])('接頭辞の長さが 0 の %p はエラー（どこからでも受け入れるため、BR3.2）', (cidr) => {
     expect(() =>
       resolveClosed({ createResolverEndpoint: true, resolverAllowedCidrs: ['10.1.0.0/16', cidr] }),
-    ).toThrow(new RegExp(`closedResolverAllowedCidrs.*${cidr.replace(/[./]/g, '\\$&')}.*/0`));
+    ).toThrow(new RegExp(`closedResolverAllowedCidrs.*${escapeRegExp(cidr)}.*/0`));
   });
 
   test('closedAllowedCidrs の検査の文言は今のまま（パラメータの名前ごと）', () => {
