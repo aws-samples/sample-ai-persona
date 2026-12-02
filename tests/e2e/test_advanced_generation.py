@@ -864,7 +864,8 @@ def test_detailed_analysis_counts_the_people_of_a_history_alone(
 
 
 # Files this module uploads. Each user may hold only ADVANCED_UPLOAD_MAX_FILES
-# files, so leftovers from earlier runs stop later uploads from starting at all.
+# files, so leftovers from earlier tests or runs stop later uploads from starting
+# at all. Every test uploads the files it uses, so they are deleted around each test.
 _OWN_UPLOAD_NAME = re.compile(
     r"^(E2E-\d+-|advanced_sample|interview_sample|advanced_customers|advanced_purchases"
     r"|advanced_history_only)"
@@ -892,7 +893,7 @@ def _delete_own_uploads(context: BrowserContext) -> None:
         page.close()
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(autouse=True)
 def _clean_uploads(session_context: BrowserContext) -> Generator[None, None, None]:
     _delete_own_uploads(session_context)
     yield
