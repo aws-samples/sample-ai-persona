@@ -424,8 +424,8 @@ class Migration:
         if items and self.v0.region != self.v1.region:
             rep.warn(
                 f"Bedrock のナレッジベースはリージョンごとの資源です。v1（{self.v1.region}）から"
-                f"v0（{self.v0.region}）のナレッジベースは使えないため、v1 のリージョンに作り直して"
-                "登録を更新してください"
+                f"v0（{self.v0.region}）のナレッジベースは使えないため、v1 のリージョンに作り直し、"
+                "新しい ID で登録し直してください（登録は編集できません。手順は移行ガイドの「注意」）"
             )
         self._each(rep, items, self._knowledge_base)
 
