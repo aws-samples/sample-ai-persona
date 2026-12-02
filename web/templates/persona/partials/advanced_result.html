@@ -160,7 +160,12 @@
         {% if rows and not people_count and sources | length <= 1 and not (result.segments | selectattr("overlaps") | list) and not unverified %}
         {% set rest = rows - (result.segments | sum(attribute="size")) %}
         {% if rest > 0 %}
+        {# When the table holds several rows per person, the counts are rows, not people. #}
+        {% if run_params.get("rows_are_not_people") %}
+        <p class="text-sm text-gray-700 mt-2" data-testid="advanced-segments-rest">どの層にも入らなかった行が {{ "{:,}".format(rest) }} 行（{{ '%.0f' | format(rest / rows * 100) }}%）あります。</p>
+        {% else %}
         <p class="text-sm text-gray-700 mt-2" data-testid="advanced-segments-rest">どの層にも入らなかった人が {{ "{:,}".format(rest) }} 人（{{ '%.0f' | format(rest / rows * 100) }}%）います。</p>
+        {% endif %}
         {% endif %}
         {% endif %}
     </section>
