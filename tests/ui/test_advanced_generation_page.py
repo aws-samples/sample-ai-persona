@@ -1146,6 +1146,23 @@ class TestSegmentNumbers:
         rest = ui.page.inner_text("[data-testid='advanced-segments-rest']")
         assert "80 人（27%）" in rest
 
+    def test_rows_in_no_layer_are_told_as_rows_when_rows_are_counted(
+        self, ui: UiHarness
+    ) -> None:
+        from dataclasses import replace
+
+        result = self._result((100, 120))
+        run = result.generation.analysis_run
+        marked = run.update(params={**run.params, "rows_are_not_people": True})
+        result = replace(
+            result, generation=result.generation.update(analysis_run=marked)
+        )
+        self._open_with(ui, result)
+
+        rest = ui.page.inner_text("[data-testid='advanced-segments-rest']")
+        assert "80 行（27%）" in rest
+        assert "人" not in rest
+
     def test_several_files_show_their_rows_one_by_one(self, ui: UiHarness) -> None:
         from dataclasses import replace
 
