@@ -41,7 +41,7 @@ v0.x 環境のデータを、v1.x 系の環境へ移す手順です。v1.x 系�
 v0 の各テーブルのオンデマンドバックアップを取得する場合は CloudShell で以下を実行します。
 
 ```bash
-SOURCE_REGION=us-east-1
+SOURCE_REGION=us-east-1   # v0 を ap-northeast-1 にデプロイしている場合は ap-northeast-1
 for table in $(aws dynamodb list-tables --region "$SOURCE_REGION" \
     --query "TableNames[?starts_with(@, 'AIPersonaDev_')]" --output text); do
   aws dynamodb create-backup --region "$SOURCE_REGION" \
@@ -125,6 +125,8 @@ uv run python scripts/migrate_v0_to_v1.py --default-owner <手順 3 の admin �
   [--mapping mapping.csv]
 ```
 
+> **注意:** `--source-region` の既定は `us-east-1` です。v0 を `ap-northeast-1` にデプロイしている場合は、`--source-region ap-northeast-1` を付けてください（手順 6 の `--apply` でも同じです）。付け忘れると、`us-east-1` で v0 を探すため移行できません。
+
 最初に v0 と v1 のリソース（リージョン、バケット、ユーザープール）が表示されます。正しい環境を指していることを確かめてください。最後に、種別ごとに次の件数が表示されます。
 
 | 表示 | 意味 |
@@ -181,7 +183,7 @@ uv run python scripts/migrate_v0_to_v1.py --default-owner <admin> --exclude disc
 | オプション | 説明 |
 |---|---|
 | `--source-env <名前>` | v0 の `deploy.sh --env` の値（既定: `dev`） |
-| `--source-region <リージョン>` | v0 のリージョン（既定: `us-east-1`） |
+| `--source-region <リージョン>` | v0 のリージョン（既定: `us-east-1`）。v0 を `ap-northeast-1` にデプロイしている場合は `--source-region ap-northeast-1` を付ける |
 | `--target-region <リージョン>` | v1 のリージョン（既定: `ap-northeast-1`） |
 | `--closed` | v1 が閉域構成のとき（Stage `AIPersonaDevClosed`。利用者は招待メールを送らずに作ります） |
 | `--target-stage <名前>` | v1 の Stage 名を直接指定するとき |

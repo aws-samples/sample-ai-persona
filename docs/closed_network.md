@@ -78,28 +78,16 @@ rm "$CERT_DIR/closed-alb.key"
 echo "$CERT_ARN"
 ```
 
-表示された ARN を `--certificate-arn` に渡します。秘密鍵はインポートしたら消します（上の `rm`）。
+`FQDN` は利用者が開く名前に変えてから実行します。秘密鍵はインポートしたら消します（上の `rm`）。ここで決めた `FQDN` と `CERT_ARN` は、このあとのコマンドでそのまま使います。
 
-### Nemotron のデータを置く
+CloudShell を開き直すなどして変数が消えたときは、次で設定し直します（社内の CA の証明書をインポートしたときも、同じコマンドで ARN を取れます）。
 
-マスアンケートで Nemotron を使う場合は、インターネットにつながる端末で Parquet を作り、閉域のアプリのバケットに置きます。デプロイのあとでも構いません。
-
-1. インターネットにつながる端末（リポジトリを取得して `uv sync` した手元など）で Parquet を作る
-
-   ```bash
-   uv run python scripts/export_nemotron_parquet.py --output ./nemotron-personas-japan.parquet
-   ```
-
-2. 閉域のアプリのバケットを探す。S3 のコンソールで `aipersonadevclosed-data-uploadbucket` を検索すると見つかります
-3. 手元の PC のブラウザで S3 のコンソールを開き、バケットの `persona-dataset/` フォルダ（なければ作る）に `nemotron-personas-japan.parquet` をアップロードする。設定は既定のままで構いません。ファイルは 1 GB を超えるため、CloudShell からはアップロードできません。AWS CLI を使える PC なら、次のコマンドでも置けます
-
-   ```bash
-   aws s3 cp ./nemotron-personas-japan.parquet s3://<バケット名>/persona-dataset/nemotron-personas-japan.parquet
-   ```
-
-4. アプリのペルソナデータ画面で「配置済み」とデータサイズが出ることを確かめる
-
-置き場所を変えたいときは、`persona-dataset/nemotron/` の下のキー（例: `persona-dataset/nemotron/nemotron-v2.parquet`）に置き、`--nemotron-dataset-key <キー>` を付けてデプロイし直します。`persona-dataset/custom/`・`persona-dataset/temp/` の下はほかのファイルの置き場所のため、指定するとデプロイが止まります。`candidates/` の下も、置いたものが 1 日で消えるため使わないでください。
+```bash
+FQDN=ai-persona.example.internal
+CERT_ARN=$(aws acm list-certificates --region ap-northeast-1 \
+  --query "CertificateSummaryList[?DomainName=='${FQDN}'].CertificateArn | [0]" --output text)
+echo "$CERT_ARN"
+```
 
 ## デプロイ
 
@@ -107,8 +95,8 @@ CloudShell で次を実行します（前提は公開構成と同じです。ア
 
 ```bash
 ./deploy.sh --closed \
-  --certificate-arn arn:aws:acm:ap-northeast-1:<アカウント>:certificate/<ID> \
-  --domain-name ai-persona.example.internal \
+  --certificate-arn "$CERT_ARN" \
+  --domain-name "$FQDN" \
   --create-test-environment
 ```
 
@@ -156,19 +144,21 @@ CloudShell のプロジェクトルートで次を実行します。`AIPersonaDe
 1. 接続に使うキーペアの秘密鍵を取り出す
 
    ```bash
-   aws ec2 describe-instances --region ap-northeast-1 \
+   KEY_NAME=$(aws ec2 describe-instances --region ap-northeast-1 \
      --filters Name=tag:aws:cloudformation:stack-name,Values=AIPersonaDevClosed-App \
                Name=instance-state-name,Values=pending,running,stopping,stopped \
-     --query 'Reservations[].Instances[].[InstanceId,KeyName]' --output text
-   KEY_PAIR_ID=$(aws ec2 describe-key-pairs --region ap-northeast-1 --key-names <KeyName> \
+     --query 'Reservations[0].Instances[0].KeyName' --output text)
+   KEY_PAIR_ID=$(aws ec2 describe-key-pairs --region ap-northeast-1 --key-names "$KEY_NAME" \
      --query 'KeyPairs[0].KeyPairId' --output text)
    aws ssm get-parameter --region ap-northeast-1 --name "/ec2/keypair/${KEY_PAIR_ID}" \
-     --with-decryption --query Parameter.Value --output text > closed-rdp.pem
+     --with-decryption --query Parameter.Value --output text > ~/closed-rdp.pem
    ```
+
+   CloudShell で実行したときは、「アクション」→「ファイルのダウンロード」で `closed-rdp.pem` を手元に落とします（パスは `/home/cloudshell-user/closed-rdp.pem`）
 
 2. AWS コンソールの Systems Manager →「Fleet Manager」でインスタンスを選び、「ノードアクション」→「接続」→「リモートデスクトップで接続」を開く。認証の種類に「キーペア」を選び、`closed-rdp.pem` を渡して接続する
 3. インスタンスの中のブラウザで `https://<FQDN>/login` を開いてログインする
-4. 使い終えた `closed-rdp.pem` は手元から消す
+4. 使い終えた `closed-rdp.pem` は手元からも CloudShell からも消す（CloudShell では `rm ~/closed-rdp.pem`）
 
 使わない間は EC2 を止めておけます（止めている間はインスタンスの料金がかかりません）。要らなくなったら、`--create-test-environment` を付けずにデプロイし直すと消えます（そのときは `--allowed-cidrs` が要ります）。
 
@@ -176,7 +166,14 @@ CloudShell のプロジェクトルートで次を実行します。`AIPersonaDe
 
 利用者・ロール・グループの管理は、公開構成と同じく [利用者・ロール・グループの管理](user_management.md) の手順で行います。閉域構成では、次の点が違います。
 
-- **User Pool:** CloudFormation の `AIPersonaDevClosed-Data` スタックの出力 `UserPoolId` で確かめます。AWS CLI では、`USER_POOL_ID` を求めるコマンドのスタック名を `AIPersonaDevClosed-Data` にします
+- **User Pool:** CloudFormation の `AIPersonaDevClosed-Data` スタックの出力 `UserPoolId` で確かめます。AWS CLI では、次で変数を設定します
+
+  ```bash
+  REGION=ap-northeast-1
+  USER_POOL_ID=$(aws cloudformation describe-stacks --stack-name AIPersonaDevClosed-Data --region "$REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)
+  ```
+
 - **ログイン:** Cognito のログイン画面ではなく、アプリ自身のログイン画面を使います
 - **パスワードの回復:** メールでのパスワードの再設定はできません（下の「[パスワードを忘れたとき](#パスワードを忘れたとき)」）
 - **ログインの試行回数:** パスワードを続けて間違えると、しばらくログインできなくなります（画面に「試行回数が上限に達しました」と出ます）
@@ -246,12 +243,45 @@ VPC エンドポイントを置く AZ の数を `--endpoint-az-count` で選び�
 | `1`（dev の既定） | 検証。費用はおよそ半分ですが、その AZ が止まるとアプリも止まります |
 | `2` | 止まると困る使い方 |
 
+## Nemotron のデータを置く
+
+マスアンケートで Nemotron を使う場合は、インターネットにつながる端末で Parquet を作り、閉域のアプリのバケットに置きます。バケットはデプロイで作られるため、[デプロイ](#デプロイ)のあとで行います。
+
+1. インターネットにつながる端末（リポジトリを取得して `uv sync` した手元など）で Parquet を作る
+
+   ```bash
+   uv run python scripts/export_nemotron_parquet.py --output ./nemotron-personas-japan.parquet
+   ```
+
+2. 閉域のアプリのバケット名を調べる（CloudShell か、AWS CLI を使える PC で）
+
+   ```bash
+   BUCKET=$(aws s3api list-buckets --region ap-northeast-1 \
+     --query "Buckets[?starts_with(Name, 'aipersonadevclosed-data-uploadbucket')].Name | [0]" --output text)
+   echo "$BUCKET"
+   ```
+
+   S3 のコンソールで `aipersonadevclosed-data-uploadbucket` を検索しても見つかります
+
+3. 手元の PC のブラウザで S3 のコンソールを開き、バケットの `persona-dataset/` フォルダ（なければ作る）に `nemotron-personas-japan.parquet` をアップロードする。設定は既定のままで構いません。ファイルは 1 GB を超えるため、CloudShell からはアップロードできません。AWS CLI を使える PC なら、手順 2 に続けて次のコマンドでも置けます
+
+   ```bash
+   aws s3 cp ./nemotron-personas-japan.parquet "s3://${BUCKET}/persona-dataset/nemotron-personas-japan.parquet" --region ap-northeast-1
+   ```
+
+4. アプリのペルソナデータ画面で「配置済み」とデータサイズが出ることを確かめる
+
+置き場所を変えたいときは、`persona-dataset/nemotron/` の下のキー（例: `persona-dataset/nemotron/nemotron-v2.parquet`）に置き、`--nemotron-dataset-key <キー>` を付けてデプロイし直します。`persona-dataset/custom/`・`persona-dataset/temp/` の下はほかのファイルの置き場所のため、指定するとデプロイが止まります。`candidates/` の下も、置いたものが 1 日で消えるため使わないでください。
+
 ## 大きなファイルのダウンロード
 
-閉域では、アバター・添付・アンケート結果の CSV などのファイルを、アプリを通して配ります。200 MiB を超えるアンケート結果の CSV は画面からダウンロードできません（「ファイルが大きすぎるため表示できません」と出ます）。その場合は、管理者が検証用 EC2 などから S3 の `survey-results/<アンケートの ID>/results.csv` を取り出してください。
+閉域では、アバター・添付・アンケート結果の CSV などのファイルを、アプリを通して配ります。200 MiB を超えるアンケート結果の CSV は画面からダウンロードできません（「ファイルが大きすぎるため表示できません」と出ます）。その場合は、管理者が検証用 EC2 などから S3 の `survey-results/<アンケートの ID>/results.csv` を取り出してください。`SURVEY_ID` は、取り出すアンケートの ID に変えます。
 
 ```bash
-aws s3 cp s3://<バケット名>/survey-results/<アンケートの ID>/results.csv . --region ap-northeast-1
+SURVEY_ID=<アンケートの ID>
+BUCKET=$(aws s3api list-buckets --region ap-northeast-1 \
+  --query "Buckets[?starts_with(Name, 'aipersonadevclosed-data-uploadbucket')].Name | [0]" --output text)
+aws s3 cp "s3://${BUCKET}/survey-results/${SURVEY_ID}/results.csv" . --region ap-northeast-1
 ```
 
 ## 月額の目安
