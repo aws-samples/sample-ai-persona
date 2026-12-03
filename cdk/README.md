@@ -215,7 +215,7 @@ aws cloudformation describe-stacks --stack-name AIPersonaDev-App --region ${REGI
 
 ### VPC Block Public Access が有効なアカウントの場合
 
-アカウントの VPC Block Public Access（VPC BPA）が有効の場合、CloudFront は内部 ALB のサブネットに VPC オリジンを作成・更新ができず、サブネットへの通信も通りません。App スタックは、指定があるときだけ ALB のサブネットを BPA の除外（`allow-bidirectional`）にし、VPC オリジンをそ作成します。
+アカウントの VPC Block Public Access（VPC BPA）が有効の場合、CloudFront は内部 ALB のサブネットに VPC オリジンを作成・更新ができず、サブネットへの通信も通りません。App スタックは、指定があるときだけ ALB のサブネットを BPA の除外（`allow-bidirectional`）にし、VPC オリジンを作成します。
 
 - **方法 A:** `deploy.sh` が BPA の状態を確認します。有効なら影響を表示し、除外を作ってデプロイしてよいかを `[y/N]` で確認します。`y` 以外では、変更せず処理が止まります。確認を省略するときは `--allow-bpa-exclusion` を付けます。BPA が無効の場合は除外設定も作成しません。
 - **方法 B:** ステップ 4（App）に `-c vpcBpaExclusion=true` を付けます
