@@ -1,0 +1,19 @@
+{#
+  Survey status badge (shared by the list and the detail). The status is conveyed in words, not only by color.
+  queued is shown as "待ち"; when it cannot start because of a permission or setting failure, "開始できずに待っています". pending is held only by records from before the switch. Order and scheduled time are not shown.
+#}
+{% macro survey_status_badge(survey, size_classes="px-2 py-0.5 text-xs", testid=none) -%}
+{%- set blocked = survey.status == 'queued' and survey.start_blocked_since -%}
+<span {% if testid %}data-testid="{{ testid }}" {% endif %}class="{{ size_classes }} rounded-full
+    {% if survey.status == 'completed' %}bg-green-100 text-green-800
+    {% elif survey.status == 'running' %}bg-blue-100 text-blue-800
+    {% elif survey.status == 'error' %}bg-red-100 text-red-800
+    {% else %}bg-gray-100 text-gray-800{% endif %}">
+    {% if survey.status == 'completed' %}完了
+    {% elif survey.status == 'running' %}実行中
+    {% elif survey.status == 'error' %}エラー
+    {% elif blocked %}開始できずに待っています
+    {% elif survey.status == 'queued' %}待ち
+    {% else %}待機中{% endif %}
+</span>
+{%- endmacro %}

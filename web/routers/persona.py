@@ -1,5 +1,5 @@
 """
-ペルソナ関連のルーター
+Persona router
 """
 
 import logging
@@ -8,11 +8,11 @@ import json
 from typing import Any, Optional
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import (
     HTMLResponse,
-    RedirectResponse,
     Response,
     StreamingResponse,
 )
@@ -20,21 +20,30 @@ from fastapi.templating import Jinja2Templates
 
 from src.config import config
 from src.managers.file_manager import FileManager, FileUploadError, FileSecurityError
-from src.managers.persona_manager import PersonaManager, PersonaManagerError
+from src.managers.settings_manager import SettingsManager
+from src.managers.persona_manager import (
+    PersonaDetail,
+    PersonaManager,
+    PersonaManagerError,
+)
 from src.managers.persona_memory_manager import (
     PersonaMemoryManager,
     PersonaMemoryManagerError,
 )  # noqa: E501
 from src.managers.persona_generation_manager import (  # noqa: E501
+    GenerationResult,
     PersonaGenerationManager,
     PersonaGenerationCapacityError,
     PersonaGenerationManagerError,
 )
-from src.models.errors import ErrorCode, ErrorKind
+from src.models.authz import Principal
+from src.models.errors import CodedError, ErrorCode, ErrorKind
 from src.models.persona import Persona
+from src.models.persona_candidate import CandidateSaveResult
 from web.error_messages import (
     error_kind_of,
     field_of,
+    http_status_for,
     is_correctable,
     is_transient,
     mark_renderable,
@@ -42,25 +51,29 @@ from web.error_messages import (
     user_message_for,
     user_message_for_code,
 )
-from ._pagination import decode_cursor, encode_cursor
 
 logger = logging.getLogger(__name__)
+
+#: Seconds between keepalives while personas are being generated (SSE).
+_KEEPALIVE_SECONDS = 3
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
 
-# main.pyと同じmarkdownフィルターを登録
+# Register the same markdown filter as main.py
 from web.sanitize import render_markdown  # noqa: E402
 
 templates.env.filters["markdown"] = render_markdown
 
-# 表示用ヘルパーをテンプレートのグローバル関数として登録。
-# country_service は ISO国コード→名前の純粋なデータ参照（ビジネスロジックなし）であり、
-# render_markdown と同様に表示ヘルパーとして Router から直接利用する
-# （アーキ規約「Router→Manager経由」の表示ヘルパー例外）。
+# Register display helpers as template global functions.
+# country_service is a pure data lookup from ISO country code to name (no business logic), so like
+# render_markdown the Router uses it directly as a display helper
+# (the display-helper exception to the architecture rule "Router -> via Manager").
 from src.services import country_service  # noqa: E402
 from src.models.demographics import gender_label, GENDER_LABELS  # noqa: E402
+from ._asset_response import asset_response  # noqa: E402
 from ._persona_avatar import persona_avatar_url  # noqa: E402
+from . import persona_advanced  # noqa: E402
 
 templates.env.globals["country_name"] = country_service.country_name
 templates.env.globals["country_choices"] = country_service.country_choices
@@ -68,10 +81,17 @@ templates.env.globals["gender_label"] = gender_label
 templates.env.globals["GENDER_LABELS"] = GENDER_LABELS
 templates.env.globals["persona_avatar_url"] = persona_avatar_url
 
-# スレッドプールエグゼキューター（同期的なAI処理を非同期で実行するため）
+# Thread pool executor (to run synchronous AI work asynchronously)
 executor = ThreadPoolExecutor(max_workers=8)
 
-# シングルトンマネージャーインスタンス（モジュールレベルで共有）
+
+async def _run(func: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run a synchronous Manager call (DynamoDB / S3) off the event loop."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(executor, lambda: func(*args, **kwargs))
+
+
+# Singleton manager instances (shared at module level)
 _persona_manager: PersonaManager | None = None
 _persona_memory_manager: PersonaMemoryManager | None = None
 _file_manager: FileManager | None = None
@@ -79,15 +99,43 @@ _persona_generation_manager: PersonaGenerationManager | None = None
 
 
 def get_persona_manager() -> PersonaManager:
-    """PersonaManagerのシングルトンインスタンスを取得"""
+    """Get the PersonaManager singleton instance."""
     global _persona_manager
     if _persona_manager is None:
         _persona_manager = PersonaManager()
     return _persona_manager
 
 
+def _principal(request: Request) -> Principal:
+    """The signed-in user that ``AuthMiddleware`` put on the request."""
+    principal: Principal = request.state.principal
+    return principal
+
+
+def _save_candidates(
+    principal: Principal, candidate_ids: list[str], **save_kwargs: Any
+) -> CandidateSaveResult:
+    """Claim, save and finish candidates in one worker thread.
+
+    The three steps must not be separate awaits: if the request is cancelled
+    while the save runs, a ``finally`` on the event loop would release the
+    claim mid-save and a resubmission could save the same candidate twice.
+    In one synchronous call the claim is released only after the save returns.
+    """
+    gen_manager = get_persona_generation_manager()
+    claim = gen_manager.claim_candidates(principal, candidate_ids)
+    result: CandidateSaveResult | None = None
+    try:
+        result = get_persona_manager().save_generated_personas(
+            principal, claim, **save_kwargs
+        )
+    finally:
+        gen_manager.finish_candidates(claim, result)
+    return result
+
+
 def get_persona_memory_manager() -> PersonaMemoryManager:
-    """PersonaMemoryManagerのシングルトンインスタンスを取得"""
+    """Get the PersonaMemoryManager singleton instance."""
     global _persona_memory_manager
     if _persona_memory_manager is None:
         _persona_memory_manager = PersonaMemoryManager()
@@ -95,7 +143,7 @@ def get_persona_memory_manager() -> PersonaMemoryManager:
 
 
 def get_file_manager() -> FileManager:
-    """FileManagerのシングルトンインスタンスを取得"""
+    """Get the FileManager singleton instance."""
     global _file_manager
     if _file_manager is None:
         _file_manager = FileManager()
@@ -103,49 +151,142 @@ def get_file_manager() -> FileManager:
 
 
 def get_persona_generation_manager() -> PersonaGenerationManager:
-    """PersonaGenerationManagerのシングルトンインスタンスを取得"""
+    """Get the PersonaGenerationManager singleton instance."""
     global _persona_generation_manager
     if _persona_generation_manager is None:
         _persona_generation_manager = PersonaGenerationManager()
     return _persona_generation_manager
 
 
+async def _advanced_tab_shown(principal: Principal) -> bool:
+    """Whether the advanced generation tab is shown.
+
+    A failed check hides the tab and leaves the ordinary page as it was.
+    """
+    try:
+        shown: bool = await _run(
+            persona_advanced.get_advanced_generation_manager().is_available, principal
+        )
+    except Exception:
+        logger.warning("advanced generation availability unknown", exc_info=True)
+        return False
+    return shown
+
+
 @router.get("/generation", response_class=HTMLResponse)
-async def persona_generation_page(request: Request) -> Any:
-    """ペルソナ生成ページ"""
+async def persona_generation_page(
+    request: Request, notice: Optional[str] = None
+) -> Any:
+    """Persona generation page."""
+    notice_message = (
+        user_message_for_code(ErrorCode.ADVANCED_GENERATION_UNAVAILABLE.value)
+        if notice == persona_advanced.UNAVAILABLE_NOTICE
+        else None
+    )
     return templates.TemplateResponse(
         request,
         "persona/generation.html",
         {
             "request": request,
             "title": "AIペルソナ生成",
-            # アップロード制限をカタログの単一ソース（config）から表示に渡す
+            # Pass the upload limits to the display from the catalog's single source (config)
             "max_file_size_mb": config.PERSONA_SOURCE_MAX_BYTES // (1024 * 1024),
             "max_source_chars": config.PERSONA_SOURCE_MAX_CHARS,
+            # A check that ignores permissions (the Router does not decide whether this is a closed network)
+            "data_agent_allowed": SettingsManager.is_data_agent_allowed(),
+            # Advanced generation (beta): the tab strip and the notice shown when the user is sent back
+            "show_advanced_tab": await _advanced_tab_shown(_principal(request)),
+            "active_tab": "standard",
+            "notice_message": notice_message,
         },
     )
 
 
+#: The tab panel of the management page (``list_tabpanel``); tab switches and
+#: ``listReload`` target it and get only the panel content back.
+LIST_PANEL_ID = "persona-list"
+
+
+def _with_list_reload(response: Response) -> Response:
+    """Add ``listReload`` of the persona list to the response's ``HX-Trigger``.
+
+    The existing triggers (the toast) are kept; the list re-reads its own
+    ``data-reload-url`` (``frontend.md``).
+    """
+    raw = response.headers.get("HX-Trigger")
+    triggers: dict[str, Any] = json.loads(raw) if raw else {}
+    triggers["listReload"] = {"target": f"#{LIST_PANEL_ID}"}
+    response.headers["HX-Trigger"] = json.dumps(triggers)
+    return response
+
+
 @router.get("/management", response_class=HTMLResponse)
-async def persona_management_page(request: Request) -> Any:
-    """ペルソナ管理ページ（ペルソナ一覧は htmx で遅延ロード）"""
-    return templates.TemplateResponse(
-        request,
-        "persona/management.html",
-        {"request": request, "title": "ペルソナ管理"},
-    )
+async def persona_management_page(request: Request, tab: Optional[str] = None) -> Any:
+    """Persona management page (per-tab list).
+
+    Only the list part is returned for tab switching and list reloading (HX-Target is the list part).
+    For members, tab=all means "my own".
+    """
+    loop = asyncio.get_running_loop()
+    panel_only = request.headers.get("HX-Target") == LIST_PANEL_ID
+    try:
+        listing = await loop.run_in_executor(
+            executor,
+            get_persona_manager().list_personas,
+            _principal(request),
+            tab,
+            None,
+        )
+    except CodedError as e:
+        logger.warning("Persona list fetch error", exc_info=True)
+        message = user_message_for(e, default="ペルソナ一覧の取得に失敗しました")
+        if panel_only:
+            return mark_renderable(
+                templates.TemplateResponse(
+                    request,
+                    "partials/error_banner.html",
+                    {"request": request, "error": message},
+                    status_code=503,
+                )
+            )
+        return templates.TemplateResponse(
+            request,
+            "persona/management.html",
+            {
+                "request": request,
+                "title": "ペルソナ管理",
+                "listing": None,
+                "tab": tab,
+                "error": message,
+            },
+        )
+    context = {
+        "request": request,
+        "title": "ペルソナ管理",
+        "listing": listing,
+        "selectable": False,
+        "search": "",
+        "is_append": False,
+    }
+    if panel_only:
+        return templates.TemplateResponse(
+            request, "persona/partials/persona_list.html", context
+        )
+    return templates.TemplateResponse(request, "persona/management.html", context)
 
 
 def _generate_personas_sync(
+    principal: Principal,
     file_contents: list[tuple[bytes, str]],
     data_type: str,
     persona_count: int,
     data_description: str | None,
     custom_prompt: str | None,
-) -> tuple[list, list[dict[str, str]]]:
-    """同期的な統一ペルソナ生成処理（スレッドプールで実行）"""
+) -> GenerationResult:
+    """Synchronous unified persona generation (runs in the thread pool). Candidates belong to the generating user."""
     gen_manager = get_persona_generation_manager()
-    return gen_manager.generate_and_cache(
+    return gen_manager.generate(
+        principal,
         file_contents=file_contents,
         data_type=data_type,
         persona_count=persona_count,
@@ -165,11 +306,12 @@ async def generate_persona(
     auto_link_behavior: str = Form(""),
     files: list[UploadFile] = File(None),
 ) -> Any:
-    """統一ペルソナ生成（SSEストリーミング）"""
+    """Unified persona generation (SSE streaming)."""
 
     is_auto_link = data_type == "dwh" and auto_link_behavior == "true"
+    principal = _principal(request)
 
-    # DWH（データ分析エージェント連携）の場合
+    # For DWH (data analysis agent integration)
     if data_type == "dwh":
         logger.info(
             f"Starting DWH persona generation (SSE) - angle={analysis_angle!r}, count={persona_count}, auto_link={is_auto_link}"
@@ -177,11 +319,19 @@ async def generate_persona(
 
         import queue as queue_mod
 
+        try:
+            # Refuse before streaming starts and return only one error event
+            get_persona_generation_manager().ensure_data_agent_allowed(principal)
+        except PersonaGenerationManagerError as e:
+            refusal = _sse_event("error", user_message_for(e))
+            return StreamingResponse(iter([refusal]), media_type="text/event-stream")
+
         event_queue: queue_mod.Queue = queue_mod.Queue()
 
-        def _run_dwh_generation() -> tuple[list, list[dict[str, str]]]:
+        def _run_dwh_generation() -> GenerationResult:
             gen_manager = get_persona_generation_manager()
-            return gen_manager.generate_and_cache(
+            return gen_manager.generate(
+                principal,
                 file_contents=[],
                 data_type=data_type,
                 persona_count=persona_count,
@@ -195,23 +345,16 @@ async def generate_persona(
             yield _sse_event("progress", "データ分析エージェントに問い合わせ中...")
 
             future = executor.submit(_run_dwh_generation)
-            collected_csv_urls: list[str] = []
-            csv_url_labels: list[str] = []
-            last_tool_call_detail: str = ""
 
-            # Agent 実行中: queue からリアルタイムイベントを読み出す
+            # While the agent runs: read real-time events from the queue.
+            # Waiting is done in a thread (waiting on the event loop would stall other requests).
+            # The Manager keeps the behavior-data CSV (csv_url) and puts it on the candidate
             while not future.done():
                 try:
-                    evt = event_queue.get(timeout=0.3)
+                    evt = await asyncio.to_thread(event_queue.get, timeout=0.3)
                     evt_type = evt.get("type", "")
                     content = evt.get("content", "")
-                    if evt_type == "csv_url":
-                        url = evt.get("url", "")
-                        if url:
-                            collected_csv_urls.append(url)
-                            csv_url_labels.append(last_tool_call_detail)
-                    elif evt_type == "tool_call":
-                        last_tool_call_detail = evt.get("detail", "")
+                    if evt_type == "tool_call":
                         yield _sse_event(
                             "thinking",
                             json.dumps(
@@ -246,19 +389,12 @@ async def generate_persona(
                 except queue_mod.Empty:
                     yield _sse_event("keepalive", "")
 
-            # queue に残っているイベントを flush
+            # Flush the events remaining in the queue
             while not event_queue.empty():
                 try:
                     evt = event_queue.get_nowait()
                     evt_type = evt.get("type", "")
                     content = evt.get("content", "")
-                    if evt_type == "csv_url":
-                        url = evt.get("url", "")
-                        if url:
-                            collected_csv_urls.append(url)
-                            csv_url_labels.append(last_tool_call_detail)
-                    elif evt_type == "tool_call":
-                        last_tool_call_detail = evt.get("detail", "")
                     if evt_type in ("tool_call", "thinking") and content:
                         yield _sse_event(
                             "thinking",
@@ -275,27 +411,12 @@ async def generate_persona(
                     break
 
             try:
-                generated_personas, thinking_log = future.result()
+                result = future.result()
+                generated_personas = result.personas
+                thinking_log = result.thinking_log
                 logger.info(
                     f"Successfully generated {len(generated_personas)} DWH personas"
                 )
-
-                # 行動データ自動紐付け: csv_urlイベントから候補データセットを生成
-                gen_manager = get_persona_generation_manager()
-                candidate_datasets: list[dict[str, Any]] = []
-                if is_auto_link and collected_csv_urls and len(generated_personas) == 1:
-                    persona = generated_personas[0]
-                    candidate_datasets = gen_manager.build_and_cache_behavior_datasets(
-                        persona_id=persona.id,
-                        persona_name=persona.name,
-                        csv_urls=collected_csv_urls,
-                        thinking_log=thinking_log,
-                        csv_url_labels=csv_url_labels,
-                    )
-                    if candidate_datasets:
-                        logger.info(
-                            f"Generated {len(candidate_datasets)} behavior dataset candidates (persona={persona.name})"
-                        )
 
                 if len(generated_personas) == 1:
                     html = templates.get_template(
@@ -304,7 +425,7 @@ async def generate_persona(
                         request=request,
                         persona=generated_personas[0],
                         thinking_log=thinking_log,
-                        candidate_datasets=candidate_datasets,
+                        candidate_datasets=list(result.behavior_datasets),
                     )
                 else:
                     html = templates.get_template(
@@ -344,11 +465,19 @@ async def generate_persona(
                     ),
                 )
 
-        return StreamingResponse(dwh_event_generator(), media_type="text/event-stream")
+        return StreamingResponse(
+            dwh_event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
-    # ファイル読み込み（既存フロー）
-    # 形式・サイズ・空は生バイト時点で判定できる粗ガードとしてここで検証する。
-    # 内容不足・合計文字数は抽出後にしか判定できないため Manager 層で行う。
+    # Read the file (existing flow)
+    # Format, size and emptiness are checked here as a coarse guard that works on raw bytes.
+    # Insufficient content and total character count can only be judged after extraction, so the Manager layer does that.
     file_contents: list[tuple[bytes, str]] = []
     file_manager = get_file_manager()
     try:
@@ -372,9 +501,10 @@ async def generate_persona(
     async def event_generator() -> Any:
         yield _sse_event("progress", "データを分析中...")
 
-        # バックグラウンドで生成実行
+        # Run the generation in the background
         future = executor.submit(
             _generate_personas_sync,
+            principal,
             file_contents,
             data_type,
             persona_count,
@@ -382,21 +512,31 @@ async def generate_persona(
             custom_prompt or None,
         )
 
-        # 完了まで keepalive を送信し続ける
-        while not future.done():
-            await asyncio.sleep(3)
+        # Keep sending keepalive until it finishes. Return the result right away when done
+        # (checking at fixed intervals would make the caller wait up to that interval after it finishes)
+        waiting = asyncio.wrap_future(future)
+        # Read the exception even if the connection drops midway and we never reach result() below
+        waiting.add_done_callback(lambda f: f.cancelled() or f.exception())
+        while True:
+            done, _ = await asyncio.wait({waiting}, timeout=_KEEPALIVE_SECONDS)
+            if done:
+                break
             yield _sse_event("keepalive", "")
 
         try:
-            generated_personas, thinking_log = future.result()
+            # Read from the wrapping side (if nothing reads it, asyncio logs "Future exception was never retrieved"
+            # together with the exception text when it fails)
+            result = waiting.result()
+            generated_personas = result.personas
+            thinking_log = result.thinking_log
 
             logger.info(f"Successfully generated {len(generated_personas)} personas")
 
-            # 思考ログを送信
+            # Send the thinking log
             for entry in thinking_log:
                 yield _sse_event("thinking", json.dumps(entry, ensure_ascii=False))
 
-            # 結果HTMLを送信
+            # Send the result HTML
             if len(generated_personas) == 1:
                 html = templates.get_template(
                     "persona/partials/generated_persona.html"
@@ -431,7 +571,7 @@ async def generate_persona(
                 ),
             )
         except Exception as e:
-            # 詳細なエラー内容はサーバーログにのみ出力し、クライアントには一般的なメッセージを返す
+            # Detailed errors go only to the server log; the client gets a generic message
             logger.error("Persona generation error occurred", exc_info=True)
             yield _sse_event(
                 "error",
@@ -454,14 +594,14 @@ async def generate_persona(
 
 
 def _sse_event(event_type: str, data: str) -> str:
-    """SSEイベントをフォーマット（複数行データ対応）"""
+    """Format an SSE event (multi-line data supported)."""
     lines = data.split("\n") if data else [""]
     data_lines = "\n".join(f"data: {line}" for line in lines)
     return f"event: {event_type}\n{data_lines}\n\n"
 
 
 def _sse_error(message: str) -> StreamingResponse:
-    """SSEエラーレスポンスを返す"""
+    """Return an SSE error response."""
 
     async def gen() -> Any:
         yield _sse_event("error", message)
@@ -490,12 +630,16 @@ async def save_persona(
     tags: str = Form(""),
     selected_behavior_datasets: str = Form(""),
 ) -> Any:
-    """ペルソナ保存処理（htmx対応）"""
-    try:
-        persona_manager = get_persona_manager()
+    """Save one generated candidate (htmx supported).
 
-        # フォームデータからペルソナを作成（create_newを使用してタイムスタンプを自動設定）
-        persona = Persona.create_new(
+    Hold -> save -> clean up are called in order in one thread (clean-up is always called whether it succeeds or not;
+    even if the request is cut midway, clean-up runs after the save finishes).
+    persona_id is the candidate's ID. Someone else's candidate, an expired one and a double submit all give the same 404 toast.
+    """
+    principal = _principal(request)
+    try:
+        # Create the persona from the form data (use create_new to set timestamps automatically)
+        edited = Persona.create_new(
             name=name,
             age=age,
             occupation=occupation,
@@ -508,68 +652,40 @@ async def save_persona(
             city=city.strip() or None,
             tags=[t.strip() for t in tags.split("\n") if t.strip()],
         )
+        selected = [
+            t.strip() for t in selected_behavior_datasets.split(",") if t.strip()
+        ]
 
-        # キャッシュから生成ログを引き継ぐ
-        gen_manager = get_persona_generation_manager()
-        cached = gen_manager.pop_cached_persona(persona_id)
-        if cached:
-            persona.generation_log = cached.generation_log
-            persona.generation_context = cached.generation_context
+        result = await _run(
+            _save_candidates,
+            principal,
+            [persona_id],
+            edited=edited,
+            selected_temp_ids=selected,
+        )
 
-        persona_manager.save_persona(persona)
-
-        # 行動データセットの保存・紐付け（Router が2つのManagerを調整）
-        if selected_behavior_datasets:
-            selected_ids = {
-                t.strip() for t in selected_behavior_datasets.split(",") if t.strip()
-            }
-            cached_datasets = gen_manager.pop_cached_behavior_datasets(persona_id)
-            if cached_datasets:
-                from src.managers.dataset_manager import DatasetManager
-
-                dataset_manager = DatasetManager()
-                bindings_data: list[dict[str, Any]] = []
-                for ds_info in cached_datasets:
-                    if ds_info["temp_id"] not in selected_ids:
-                        continue
-                    try:
-                        dataset = dataset_manager.upload_csv(
-                            file_content=ds_info["csv_bytes"],
-                            filename=f"behavior_{ds_info['temp_id']}.csv",
-                            name=ds_info["name"],
-                            description=f"{ds_info['data_type_label']}（自動取得）",
-                        )
-                        binding_keys: dict[str, str] = {}
-                        if ds_info.get("binding_key_column") and ds_info.get(
-                            "binding_key_value"
-                        ):
-                            binding_keys[ds_info["binding_key_column"]] = ds_info[
-                                "binding_key_value"
-                            ]
-                        bindings_data.append(
-                            {"dataset_id": dataset.id, "binding_keys": binding_keys}
-                        )
-                    except Exception:
-                        logger.error(
-                            "Behavior dataset save error (%s)",
-                            ds_info["name"],
-                            exc_info=True,
-                        )
-                if bindings_data:
-                    dataset_manager.set_persona_bindings(persona.id, bindings_data)
-
+        message = f"ペルソナ「{name}」を保存しました"
+        if result.failed_datasets:
+            message += "（行動データ「{}」は保存できませんでした）".format(
+                "」「".join(result.failed_datasets)
+            )
         return templates.TemplateResponse(
             request,
             "partials/success.html",
             {
                 "request": request,
-                "message": f"ペルソナ「{name}」を保存しました",
+                "message": message,
                 "redirect_url": "/persona/management",
             },
         )
+    except CodedError as e:
+        # A missing candidate (someone else's, expired, being saved) gives 404; others also get a status by kind.
+        # Use a toast with no body so the generation result stays on screen (#117)
+        logger.warning("Persona save error", exc_info=True)
+        return toast_response(e, status_code=http_status_for(e.code))
     except Exception as e:
-        # 再試行で解決しうるエラーは生成結果を消さずトーストで通知する
-        # （保存し直せるよう、生成済みペルソナを画面に残す）
+        # Errors that a retry can fix are shown as a toast without clearing the generation result
+        # (the generated persona stays on screen so it can be saved again)
         logger.error("Persona save error", exc_info=True)
         return toast_response(
             e, default="ペルソナの保存中にエラーが発生しました", status_code=500
@@ -578,30 +694,40 @@ async def save_persona(
 
 @router.get("/{persona_id}/edit", response_class=HTMLResponse)
 async def get_persona_edit_form(request: Request, persona_id: str) -> Any:
-    """ペルソナ編集フォームパーシャル（htmx対応）"""
+    """Persona edit form partial (htmx supported). Users who can manage only."""
     try:
-        persona_manager = get_persona_manager()
-        persona = persona_manager.get_persona(persona_id)
-
-        if not persona:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_banner.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
-                        "back_url": "/persona/management",
-                        "back_label": "ペルソナ一覧に戻る",
-                    },
-                    status_code=404,
-                )
-            )
+        loop = asyncio.get_running_loop()
+        persona = await loop.run_in_executor(
+            executor,
+            get_persona_manager().get_persona_for_edit,
+            _principal(request),
+            persona_id,
+        )
 
         return templates.TemplateResponse(
             request,
             "persona/partials/edit_form.html",
             {"request": request, "persona": persona},
+        )
+    except CodedError as e:
+        kind = error_kind_of(e)
+        if kind is ErrorKind.FORBIDDEN:
+            raise  # 403 goes to the shared exception handler (toast)
+        if kind is ErrorKind.NOT_FOUND:
+            return _not_found_banner(request)
+        logger.warning("Persona edit form fetch error", exc_info=True)
+        return mark_renderable(
+            templates.TemplateResponse(
+                request,
+                "partials/error_banner.html",
+                {
+                    "request": request,
+                    "error": user_message_for(
+                        e, default="編集フォームの取得に失敗しました"
+                    ),
+                },
+                status_code=500,
+            )
         )
     except Exception as e:
         logger.error(f"Persona edit form fetch error: {e}")
@@ -620,7 +746,24 @@ async def get_persona_edit_form(request: Request, persona_id: str) -> Any:
         )
 
 
-def _render_edit_form_with_error(
+def _not_found_banner(request: Request) -> Any:
+    """Region replacement for an unreadable or nonexistent persona (same response)."""
+    return mark_renderable(
+        templates.TemplateResponse(
+            request,
+            "partials/error_banner.html",
+            {
+                "request": request,
+                "error": user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
+                "back_url": "/persona/management",
+                "back_label": "ペルソナ一覧に戻る",
+            },
+            status_code=404,
+        )
+    )
+
+
+async def _render_edit_form_with_error(
     request: Request,
     persona_id: str,
     *,
@@ -628,26 +771,26 @@ def _render_edit_form_with_error(
     error_field: str | None,
     submitted: dict[str, Any],
 ) -> Any | None:
-    """送信値を保持したまま編集フォームを再描画する（Issue #117）。
+    """Re-render the edit form keeping the submitted values (Issue #117).
 
-    入力を直せば解決するエラーでフォームを汎用エラーパーシャルに置換すると、
-    11項目の入力がすべて失われてやり直しになる。送信値をそのまま埋め戻し、
-    エラーは該当フィールドの横に出す。
+    Replacing the form with a generic error partial for an error the user can fix by
+    correcting input would lose all 11 fields and force a redo. The submitted values are filled back in as they are and
+    the error is shown next to the matching field.
 
-    例外そのものではなく解決済みの文言とフィールドキーを受け取るのは、例外を
-    Router のヘルパーに渡すと `str(e)` 露出の検査（tests/api/test_error_exposure）
-    が効かなくなるため。文言解決は呼び出し側で `user_message_for()` に閉じる。
+    It takes the resolved wording and field key rather than the exception because passing the exception to
+    a Router helper would defeat the `str(e)` exposure check (tests/api/test_error_exposure).
+    Wording resolution stays in the caller via `user_message_for()`.
 
     Returns:
-        再描画した応答。ヘッダー部に使う `persona` を取得できずフォームを
-        描画できない場合は ``None``（呼び出し側でトーストに退避する）。
+        The re-rendered response. ``None`` when `persona` for the header part cannot be fetched and the form
+        cannot be rendered (the caller falls back to a toast).
     """
     try:
-        persona = get_persona_manager().get_persona(persona_id)
+        persona = await _run(
+            get_persona_manager().get_persona_for_edit, _principal(request), persona_id
+        )
     except Exception:
         logger.warning("Failed to fetch persona for edit form re-render", exc_info=True)
-        return None
-    if not persona:
         return None
 
     return mark_renderable(
@@ -666,6 +809,44 @@ def _render_edit_form_with_error(
     )
 
 
+async def _analysis_record_context(
+    principal: Principal, persona: Persona
+) -> dict[str, Any]:
+    """The analysis record of a persona made by the advanced generation.
+
+    Ordinary personas read nothing. A record that cannot be read shows as
+    "分析の詳細は残っていません" and never stops the detail page.
+    """
+    context = persona.generation_context or {}
+    if context.get("mode") != "advanced":
+        return {}
+    try:
+        found = await _run(
+            get_persona_manager().get_analysis_record, principal, persona.id
+        )
+    except Exception:
+        logger.warning("analysis record not readable", exc_info=True)
+        found = None
+    record, sources = found if found else (None, ())
+    # Whether the original file still exists (only pass the value the Manager already determined)
+    return {
+        "analysis_record": record,
+        "analysis_sources": sources,
+        "analysis_record_checked": True,
+    }
+
+
+def _detail_context(detail: PersonaDetail) -> dict[str, Any]:
+    """The header values the detail page, its reload and the edit swap share."""
+    return {
+        "persona": detail.persona,
+        "manageable": detail.manageable,
+        "owner_label": detail.owner_label,
+        "shared_with": detail.shared_with,
+        "avatar_upload_enabled": get_persona_manager().avatar_upload_enabled(),
+    }
+
+
 @router.put("/{persona_id}", response_class=HTMLResponse)
 async def update_persona(
     request: Request,
@@ -682,11 +863,13 @@ async def update_persona(
     city: str = Form(""),
     tags: str = Form(""),
 ) -> Any:
-    """ペルソナ更新処理（htmx対応）- 詳細画面用"""
+    """Update persona (htmx supported), for the detail screen. Users who can manage only."""
     try:
         persona_manager = get_persona_manager()
 
-        updated_persona = persona_manager.update_persona(
+        updated_persona = await _run(
+            persona_manager.update_persona,
+            _principal(request),
             persona_id=persona_id,
             name=name,
             age=age,
@@ -701,38 +884,35 @@ async def update_persona(
             tags=[t.strip() for t in tags.split("\n") if t.strip()],
         )
 
-        if updated_persona:
-            # htmxスワップ用：ヘッダー + ボディを返す
-            return templates.TemplateResponse(
-                request,
-                "persona/partials/detail_swap.html",
-                {
-                    "request": request,
-                    "persona": updated_persona,
-                    "message": "ペルソナを更新しました",
-                    "avatar_upload_enabled": persona_manager.avatar_upload_enabled(),
-                },
-            )
-        else:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_banner.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
-                        "back_url": "/persona/management",
-                        "back_label": "ペルソナ一覧に戻る",
-                    },
-                    status_code=404,
-                )
-            )
-    except PersonaManagerError as e:
+        # For the htmx swap: return header + body. The owner and shared-with rows are also drawn with the
+        # same values as the detail page (so the row does not disappear after saving)
+        detail = await _run(
+            persona_manager.describe_persona, _principal(request), updated_persona
+        )
+        record_context = await _analysis_record_context(
+            _principal(request), detail.persona
+        )
+        return templates.TemplateResponse(
+            request,
+            "persona/partials/detail_swap.html",
+            {
+                "request": request,
+                **_detail_context(detail),
+                **record_context,
+                "message": "ペルソナを更新しました",
+            },
+        )
+    except CodedError as e:
         logger.warning("Persona update error", exc_info=True)
+        kind = error_kind_of(e)
+        if kind is ErrorKind.FORBIDDEN:
+            raise  # 403 goes to the shared exception handler (toast)
+        if kind is ErrorKind.NOT_FOUND:
+            return _not_found_banner(request)
         if is_correctable(e):
-            # 入力を直せば解決するエラーは、送信値を保持したまま編集フォームを
-            # 再描画する。汎用パーシャルに置換すると11項目の入力が失われる
-            rendered = _render_edit_form_with_error(
+            # Errors the user can fix by correcting input re-render the edit form keeping the submitted
+            # values. Replacing with a generic partial would lose all 11 fields
+            rendered = await _render_edit_form_with_error(
                 request,
                 persona_id,
                 message=user_message_for(e),
@@ -753,8 +933,8 @@ async def update_persona(
             )
             if rendered is not None:
                 return rendered
-            # フォームを描画できない場合も入力は壊さない
-        # 再試行で解決しうるエラーは編集フォームを消さずトーストで通知する
+            # Even when the form cannot be rendered, the input is not destroyed
+        # Errors that a retry can fix are shown as a toast without clearing the edit form
         return toast_response(e)
     except Exception as e:
         logger.error("Persona update error", exc_info=True)
@@ -765,28 +945,31 @@ async def update_persona(
 
 @router.get("/{persona_id}", response_class=HTMLResponse)
 async def get_persona_detail(request: Request, persona_id: str) -> Any:
-    """ペルソナ詳細ページ"""
+    """Persona detail page. Readable users only; actions only for those who can manage."""
     try:
         persona_manager = get_persona_manager()
-        persona = persona_manager.get_persona(persona_id)
-
-        if not persona:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
-            )
-
+        loop = asyncio.get_running_loop()
+        detail = await loop.run_in_executor(
+            executor,
+            persona_manager.get_persona_detail,
+            _principal(request),
+            persona_id,
+        )
+        record_context = await _analysis_record_context(
+            _principal(request), detail.persona
+        )
         return templates.TemplateResponse(
             request,
             "persona/detail.html",
             {
                 "request": request,
-                "title": f"ペルソナ: {persona.name}",
-                "persona": persona,
-                "avatar_upload_enabled": persona_manager.avatar_upload_enabled(),
+                "title": f"ペルソナ: {detail.persona.name}",
+                **_detail_context(detail),
+                **record_context,
             },
         )
-    except HTTPException:
+    except (HTTPException, CodedError):
+        # Unreadable/nonexistent (the same 404) becomes the error screen via the shared exception handler
         raise
     except Exception as e:
         logger.error(f"Persona fetch error: {e}")
@@ -798,16 +981,56 @@ async def get_persona_detail(request: Request, persona_id: str) -> Any:
         )
 
 
-@router.delete("/{persona_id}", response_class=HTMLResponse)
-async def delete_persona(request: Request, persona_id: str) -> Any:
-    """ペルソナ削除処理（htmx対応）"""
+@router.get("/{persona_id}/header", response_class=HTMLResponse)
+async def get_persona_detail_header(request: Request, persona_id: str) -> Any:
+    """Only the contents of the detail header (listReload after saving a share).
+
+    The check is the same as the detail (readable users only). If the reload fails the current display is kept
+    (a toast with no body; htmx does not swap non-2xx responses).
+    """
     try:
         persona_manager = get_persona_manager()
-        deleted = persona_manager.delete_persona(persona_id)
+        loop = asyncio.get_running_loop()
+        detail = await loop.run_in_executor(
+            executor,
+            persona_manager.get_persona_detail,
+            _principal(request),
+            persona_id,
+        )
+        return templates.TemplateResponse(
+            request,
+            "persona/partials/detail_header_body.html",
+            {
+                "request": request,
+                **_detail_context(detail),
+            },
+        )
+    except (HTTPException, CodedError):
+        raise
+    except Exception as e:
+        logger.error("Persona header fetch error", exc_info=True)
+        return toast_response(
+            e, default="ペルソナの取得中にエラーが発生しました", status_code=500
+        )
 
-        # 別タブ等で既に削除済み(False)でも利用者の目的は達成済みなので、成功と同じ遷移にする
-        referer = request.headers.get("hx-current-url", "")
-        if f"/persona/{persona_id}" in referer:
+
+@router.delete("/{persona_id}", response_class=HTMLResponse)
+async def delete_persona(request: Request, persona_id: str) -> Any:
+    """Persona deletion (htmx supported). Users who can manage only.
+
+    If deleting from the list gives 404 (already deleted in another tab, or unreadable), the same 404 toast as for
+    an unreadable target is returned with a list reload (listReload) to remove the leftover card.
+    """
+    referer = request.headers.get("hx-current-url", "")
+    from_detail = f"/persona/{persona_id}" in referer
+    try:
+        persona_manager = get_persona_manager()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            executor, persona_manager.delete_persona, _principal(request), persona_id
+        )
+
+        if from_detail:
             return HTMLResponse(
                 content="",
                 headers={"HX-Redirect": "/persona/management"},
@@ -815,15 +1038,24 @@ async def delete_persona(request: Request, persona_id: str) -> Any:
         return templates.TemplateResponse(
             request,
             "partials/success.html",
-            {
-                "request": request,
-                "message": "ペルソナを削除しました"
-                if deleted
-                else "このペルソナは既に削除されています",
-            },
+            {"request": request, "message": "ペルソナを削除しました"},
         )
+    except CodedError as e:
+        kind = error_kind_of(e)
+        if (
+            kind is ErrorKind.NOT_FOUND
+            and request.headers.get("HX-Request")
+            and not from_detail
+        ):
+            # The same 404 toast as the shared exception handler + a list reload
+            return _with_list_reload(toast_response(e, status_code=404))
+        if kind in (ErrorKind.NOT_FOUND, ErrorKind.FORBIDDEN):
+            # Unreadable/nonexistent gives the same 404; merely shared gives 403 (shared exception handler)
+            raise
+        logger.error("Persona delete error", exc_info=True)
+        return toast_response(e, status_code=500)
     except Exception as e:
-        # 再試行で解決しうるエラーは一覧を消さずトーストで通知する
+        # Errors that a retry can fix are shown as a toast without clearing the list
         logger.error("Persona delete error", exc_info=True)
         return toast_response(
             e, default="ペルソナの削除中にエラーが発生しました", status_code=500
@@ -831,14 +1063,14 @@ async def delete_persona(request: Request, persona_id: str) -> Any:
 
 
 # =========================================================================
-# アイコン画像
+# Icon image
 # =========================================================================
 
 
 def _render_avatar_editor(
     request: Request, persona: Persona, message: str | None = None
 ) -> Any:
-    """アイコン編集パーシャルを返す。message があれば成功トーストも出す。"""
+    """Return the icon edit partial. If message is given, also show a success toast."""
     headers = (
         {
             "HX-Trigger": json.dumps(
@@ -855,6 +1087,8 @@ def _render_avatar_editor(
             "request": request,
             "persona": persona,
             "avatar_upload_enabled": get_persona_manager().avatar_upload_enabled(),
+            # Only users who can change it come here
+            "manageable": True,
         },
         headers=headers,
     )
@@ -864,18 +1098,22 @@ def _render_avatar_editor(
 async def upload_persona_avatar(
     request: Request, persona_id: str, file: UploadFile = File(...)
 ) -> Any:
-    """アイコン画像をアップロードして差し替える（htmx対応）"""
+    """Upload and replace the icon image (htmx supported). Users who can manage only."""
     try:
         content = await file.read()
         loop = asyncio.get_running_loop()
         persona = await loop.run_in_executor(
-            executor, get_persona_manager().set_avatar, persona_id, content
+            executor,
+            get_persona_manager().set_avatar,
+            _principal(request),
+            persona_id,
+            content,
         )
         return _render_avatar_editor(request, persona, "アイコン画像を変更しました")
     except PersonaManagerError as e:
         logger.warning("Persona avatar upload rejected", exc_info=True)
         if is_correctable(e):
-            # 入力を直せば解決するエラーはフォーム内の専用領域だけ差し替える
+            # Errors the user can fix by correcting input replace only the dedicated area inside the form
             return mark_renderable(
                 templates.TemplateResponse(
                     request,
@@ -886,6 +1124,9 @@ async def upload_persona_avatar(
                 )
             )
         return toast_response(e)
+    except CodedError:
+        # Unreadable (404) and unmanageable (403) are answered by the shared exception handler
+        raise
     except Exception as e:
         logger.error("Persona avatar upload error", exc_info=True)
         return toast_response(
@@ -895,13 +1136,21 @@ async def upload_persona_avatar(
 
 @router.delete("/{persona_id}/avatar", response_class=HTMLResponse)
 async def delete_persona_avatar(request: Request, persona_id: str) -> Any:
-    """アイコン画像を削除して自動生成アバターに戻す（htmx対応）"""
+    """Delete the icon image and revert to the auto-generated avatar (htmx supported). Users who can manage only."""
     try:
         loop = asyncio.get_running_loop()
         persona = await loop.run_in_executor(
-            executor, get_persona_manager().delete_avatar, persona_id
+            executor,
+            get_persona_manager().delete_avatar,
+            _principal(request),
+            persona_id,
         )
         return _render_avatar_editor(request, persona, "自動アバターに戻しました")
+    except CodedError as e:
+        if error_kind_of(e) in (ErrorKind.NOT_FOUND, ErrorKind.FORBIDDEN):
+            raise
+        logger.error("Persona avatar delete error", exc_info=True)
+        return toast_response(e, status_code=500)
     except Exception as e:
         logger.error("Persona avatar delete error", exc_info=True)
         return toast_response(
@@ -910,22 +1159,27 @@ async def delete_persona_avatar(request: Request, persona_id: str) -> Any:
 
 
 @router.get("/{persona_id}/avatar")
-async def get_persona_avatar(persona_id: str) -> Any:
-    """アイコン画像の署名付きURLへリダイレクトする"""
+async def get_persona_avatar(request: Request, persona_id: str) -> Any:
+    """Return the icon image. If unreadable, 404 without opening it or making a URL.
+
+    The public setup redirects 302 to a signed URL; the closed network (ASSET_DELIVERY=proxy) has the app stream it.
+    """
     try:
         loop = asyncio.get_running_loop()
-        url = await loop.run_in_executor(
-            executor, get_persona_manager().get_avatar_url, persona_id
+        result = await loop.run_in_executor(
+            executor,
+            get_persona_manager().deliver_avatar,
+            _principal(request),
+            persona_id,
         )
     except Exception as e:
         if error_kind_of(e) is ErrorKind.NOT_FOUND:
             return Response(status_code=404)
-        logger.error("Persona avatar url error", exc_info=True)
+        logger.error("Persona avatar delivery error", exc_info=True)
         return Response(status_code=500)
-    # 署名付きURLの有効期限より十分短くキャッシュさせる（期限切れURLへの誘導を防ぐ）
-    return RedirectResponse(
-        url, status_code=302, headers={"Cache-Control": "private, max-age=300"}
-    )
+    # Cache for well under the signed URL's validity (avoids leading to an expired URL).
+    # Use the same setting when streaming
+    return asset_response(result, cache_control="private, max-age=300")
 
 
 @router.get("/list/partial", response_class=HTMLResponse)
@@ -935,50 +1189,44 @@ async def get_persona_list_partial(
     cursor: Optional[str] = None,
     selectable: bool = False,
     append: bool = False,
+    tab: Optional[str] = None,
 ) -> Any:
-    """ペルソナ一覧パーシャル（htmx対応・カーソル型ページング）。
+    """Persona list partial (htmx supported, cursor paging).
 
-    append=True は「もっと見る」で追加読込する差分 HTML を返す（既存の
-    グリッドに追記 + hx-swap-oob で次ボタンを差し替え）。
+    append=True returns the diff HTML loaded additionally by "show more" (appended to the existing
+    grid + the next button is replaced with hx-swap-oob).
     """
     try:
         persona_manager = get_persona_manager()
+        principal = _principal(request)
         search_query = (search or "").strip()
-        total_count: Optional[int] = None
+        loop = asyncio.get_running_loop()
         if search_query:
-            # 検索時は全件 scan フォールバックし、Python 側で部分一致フィルタ（最大100件）
-            personas, _ = persona_manager.get_all_personas(search_all=True)
-            search_lower = search_query.lower()
-            personas = [
-                p
-                for p in personas
-                if search_lower in p.name.lower()
-                or search_lower in p.occupation.lower()
-                or search_lower in p.background.lower()
-            ][:100]
-            next_cursor_encoded: Optional[str] = None
-        else:
-            personas, next_cursor = persona_manager.get_all_personas(
-                limit=21, cursor=decode_cursor(cursor)
+            listing = await loop.run_in_executor(
+                executor,
+                persona_manager.search_personas,
+                principal,
+                tab,
+                search_query,
             )
-            next_cursor_encoded = encode_cursor(next_cursor)
-            if not append:
-                try:
-                    total_count = persona_manager.get_persona_count()
-                except Exception:
-                    total_count = None
+        else:
+            listing = await loop.run_in_executor(
+                executor,
+                persona_manager.list_personas,
+                principal,
+                tab,
+                cursor,
+            )
 
         return templates.TemplateResponse(
             request,
             "persona/partials/persona_list.html",
             {
                 "request": request,
-                "personas": personas,
-                "next_cursor": next_cursor_encoded,
+                "listing": listing,
                 "selectable": selectable,
                 "search": search_query,
                 "is_append": append,
-                "total_count": total_count,
             },
         )
     except Exception as e:
@@ -1005,10 +1253,9 @@ async def get_persona_list_partial(
 MEMORIES_PER_PAGE = 10
 
 
-class MemoryUIError(Exception):
-    """Memory UI操作エラー"""
-
-    pass
+# The five memory entry points return the same 404 as for nonexistent to personas that cannot be managed
+# (only shared or unrelated users). Among PersonaMemoryManagerError, only
+# PERSONA_NOT_FOUND is NOT_FOUND, so look at the kind and hand it to the shared exception handler.
 
 
 @router.get("/{persona_id}/memories", response_class=HTMLResponse)
@@ -1016,24 +1263,19 @@ async def get_persona_memories(
     request: Request, persona_id: str, page: int = 1, strategy_type: str = "summary"
 ) -> Any:
     """
-    ペルソナの長期記憶一覧を取得（htmx対応）
+    Get the persona's long-term memory list (htmx supported)
 
     Args:
-        persona_id: ペルソナID
-        page: ページ番号
-        strategy_type: 戦略タイプ（"summary" または "semantic"）
-
-    Requirements:
-        - 7.1: ペルソナ詳細画面で長期記憶セクションを表示
-        - 7.2: タイムスタンプと内容サマリーを表示
-        - 7.3: 記憶がない場合は適切なメッセージを表示
-        - 7.4: ページネーションをサポート
-        - 10.3: エラー時にユーザーにエラーメッセージを表示
+        persona_id: Persona ID
+        page: Page number
+        strategy_type: Strategy type ("summary" or "semantic")
     """
     try:
         memory_manager = get_persona_memory_manager()
 
-        memories, current_page, total_pages = memory_manager.get_memories(
+        memories, current_page, total_pages = await _run(
+            memory_manager.get_memories,
+            _principal(request),
             persona_id=persona_id,
             strategy_type=strategy_type,
             page=page,
@@ -1054,6 +1296,8 @@ async def get_persona_memories(
         )
 
     except PersonaMemoryManagerError as e:
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            raise  # Unmanageable/nonexistent personas give the same 404
         logger.warning("Memory error for persona %s", persona_id, exc_info=True)
         return templates.TemplateResponse(
             request,
@@ -1066,6 +1310,10 @@ async def get_persona_memories(
                 "strategy_type": strategy_type,
             },
         )
+
+    except CodedError:
+        # Failures reading the decision data (503) and the like are left to the shared exception handler
+        raise
 
     except Exception as e:
         error_msg = user_message_for(
@@ -1089,10 +1337,12 @@ async def get_persona_memories(
 async def delete_persona_memory(
     request: Request, persona_id: str, memory_id: str
 ) -> Any:
-    """ペルソナの特定の記憶を削除（htmx対応）"""
+    """Delete a specific memory of the persona (htmx supported)."""
     memory_manager = get_persona_memory_manager()
     try:
-        success = memory_manager.delete_memory(persona_id, memory_id)
+        success = await _run(
+            memory_manager.delete_memory, _principal(request), persona_id, memory_id
+        )
 
         if success:
             return HTMLResponse(content="", status_code=200)
@@ -1113,12 +1363,14 @@ async def delete_persona_memory(
             )
 
     except PersonaMemoryManagerError as e:
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            raise  # Unmanageable/nonexistent personas give the same 404
         logger.warning("Memory error deleting memory %s", memory_id, exc_info=True)
-        # 削除の hx-swap は outerHTML で、失敗時にエラーカードが記憶アイテム
-        # そのものを置換する。再試行で解決しうるエラー（サービス障害・タイム
-        # アウト）ではその記憶はまだ存在するため、アイテムを消してしまうと
-        # 一覧の状態が実データと食い違い、再試行の導線も失われる。TRANSIENT は
-        # DOMを書き換えずトーストで通知する（#117）
+        # The delete's hx-swap is outerHTML, and on failure the error card replaces the memory item
+        # itself. For errors a retry can fix (service failure, timeout)
+        # the memory still exists, so removing the item would make the list state diverge
+        # from the real data and lose the retry path. TRANSIENT is notified with a toast
+        # without rewriting the DOM (#117)
         if is_transient(e):
             return toast_response(e)
         return mark_renderable(
@@ -1134,9 +1386,13 @@ async def delete_persona_memory(
             )
         )
 
+    except CodedError:
+        # Failures reading the decision data (503) and the like are left to the shared exception handler
+        raise
+
     except Exception as e:
-        # 削除に失敗した記憶はまだ存在するため、アイテムをエラー表示で
-        # 置換せずトーストで通知する（一覧の状態と実データを一致させる）
+        # A memory that failed to delete still exists, so notify with a toast instead of
+        # replacing the item with an error display (keeps the list state matching the real data)
         logger.error("Error deleting memory %s", memory_id, exc_info=True)
         return toast_response(
             e,
@@ -1149,10 +1405,13 @@ async def delete_persona_memory(
 async def delete_all_persona_memories(
     request: Request, persona_id: str, strategy_type: str = "summary"
 ) -> Any:
-    """ペルソナの全記憶を削除（htmx対応）"""
+    """Delete all memories of the persona (htmx supported)."""
     memory_manager = get_persona_memory_manager()
+    principal = _principal(request)
     try:
-        deleted_count = memory_manager.delete_all_memories(persona_id, strategy_type)
+        deleted_count = await _run(
+            memory_manager.delete_all_memories, principal, persona_id, strategy_type
+        )
 
         item_name = "知識" if strategy_type == "semantic" else "記憶"
         return templates.TemplateResponse(
@@ -1172,6 +1431,8 @@ async def delete_all_persona_memories(
         )
 
     except PersonaMemoryManagerError as e:
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            raise  # Unmanageable/nonexistent personas give the same 404
         error_msg = user_message_for(
             e, default="予期しないエラーが発生しました。後でもう一度お試しください。"
         )
@@ -1179,7 +1440,9 @@ async def delete_all_persona_memories(
             "Error deleting all memories for persona %s", persona_id, exc_info=True
         )
 
-        memories = memory_manager.safe_get_memories(persona_id, strategy_type)
+        memories = await _run(
+            memory_manager.safe_get_memories, principal, persona_id, strategy_type
+        )
 
         return templates.TemplateResponse(
             request,
@@ -1195,6 +1458,10 @@ async def delete_all_persona_memories(
             },
         )
 
+    except CodedError:
+        # Failures reading the decision data (503) and the like are left to the shared exception handler
+        raise
+
     except Exception as e:
         error_msg = user_message_for(
             e, default="予期しないエラーが発生しました。後でもう一度お試しください。"
@@ -1203,7 +1470,9 @@ async def delete_all_persona_memories(
             "Error deleting all memories for persona %s", persona_id, exc_info=True
         )
 
-        memories = memory_manager.safe_get_memories(persona_id, strategy_type)
+        memories = await _run(
+            memory_manager.safe_get_memories, principal, persona_id, strategy_type
+        )
 
         return templates.TemplateResponse(
             request,
@@ -1228,20 +1497,26 @@ async def add_persona_memory(
     topic_content: str = Form(...),
     strategy_type: str = Form(default="semantic"),
 ) -> Any:
-    """ペルソナに手動で知識を追加（htmx対応）"""
+    """Manually add knowledge to the persona (htmx supported)."""
+    principal = _principal(request)
     try:
         memory_manager = get_persona_memory_manager()
 
-        memory_manager.add_knowledge(
-            persona_id=persona_id, topic_name=topic_name, topic_content=topic_content
+        await _run(
+            memory_manager.add_knowledge,
+            principal,
+            persona_id=persona_id,
+            topic_name=topic_name,
+            topic_content=topic_content,
         )
 
         topic_name_clean = topic_name.strip()
-        logger.info(
-            f"Manual knowledge added for persona {persona_id}: {topic_name_clean}"
-        )
+        # The title is part of the memory content, so it is not logged
+        logger.info(f"Manual knowledge added for persona {persona_id}")
 
-        memories, current_page, total_pages = memory_manager.get_memories(
+        memories, current_page, total_pages = await _run(
+            memory_manager.get_memories,
+            principal,
             persona_id=persona_id,
             strategy_type="semantic",
             page=1,
@@ -1263,18 +1538,20 @@ async def add_persona_memory(
         )
 
     except PersonaMemoryManagerError as e:
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            raise  # Unmanageable/nonexistent personas give the same 404
         logger.warning(
             "Memory error adding knowledge for persona %s", persona_id, exc_info=True
         )
         if is_transient(e):
-            # 入力フォームを含む記憶一覧を置換せず、入力内容を保持する
+            # Do not replace the memory list that contains the input form; keep the input
             return toast_response(e)
-        # 入力を直せば解決するエラーは、フォーム内の専用領域だけを差し替える。
-        # hx-target（記憶一覧）を置換すると Alpine の showForm が false に戻って
-        # 入力欄が閉じ、入力内容も失われる（Issue #117）。
-        # find 相対セレクタで送信元フォーム内の領域を指す。手動入力タブと
-        # ファイルプレビューが同時にDOM上へ存在するため、絶対 id では別フォーム
-        # 側の領域が選ばれてエラーが見えなくなる。
+        # Errors the user can fix by correcting input replace only the dedicated area inside the form.
+        # Replacing hx-target (the memory list) makes Alpine's showForm go back to false,
+        # closing the input fields and losing the input (Issue #117).
+        # Point at the area inside the originating form with a find-relative selector. The manual-input tab and
+        # the file preview both exist in the DOM at once, so an absolute id would pick the area of the other
+        # form and the error would not be visible.
         response = mark_renderable(
             templates.TemplateResponse(
                 request,
@@ -1293,6 +1570,10 @@ async def add_persona_memory(
         )
         return toast_response(e, status_code=503)
 
+    except CodedError:
+        # Failures reading the decision data (503) and the like are left to the shared exception handler
+        raise
+
     except Exception as e:
         logger.error("Error adding memory for persona %s", persona_id, exc_info=True)
         return toast_response(
@@ -1307,43 +1588,38 @@ async def upload_knowledge_file_preview(
     request: Request, persona_id: str, file: UploadFile = File(...)
 ) -> Any:
     """
-    知識ファイルをアップロードしてプレビュー表示（htmx対応）
+    Upload a knowledge file and show a preview (htmx supported)
+
+    Users who can manage only. The file is only converted within this request and not stored.
 
     Args:
-        persona_id: ペルソナID
-        file: アップロードされたファイル
+        persona_id: Persona ID
+        file: Uploaded file
     """
     try:
-        # ファイル内容を読み込み
+        # Check before converting (shared and unreadable users get 404)
+        await _run(
+            get_persona_memory_manager().ensure_memory_manageable,
+            _principal(request),
+            persona_id,
+        )
+
+        # Read the file contents
         file_content = await file.read()
 
-        # FileManagerで変換
+        # Convert with FileManager
         file_manager = get_file_manager()
-        file_metadata, markdown_content = file_manager.upload_knowledge_file(
+        # Conversion (reading PDFs etc.) is heavy too, so do it in a thread
+        markdown_content = await _run(
+            file_manager.convert_file_to_markdown,
             file_content,
             file.filename,  # type: ignore[arg-type]
         )
 
-        # 内容の文字数チェック（10000文字制限）
-        if len(markdown_content) > 10000:
-            logger.warning(
-                f"Knowledge file content too long for persona {persona_id}: "
-                f"{len(markdown_content)} chars (limit: 10000)"
-            )
-            return templates.TemplateResponse(
-                request,
-                "persona/partials/knowledge_file_error.html",
-                {
-                    "request": request,
-                    "error": (
-                        f"変換後の内容が長すぎます（{len(markdown_content)}文字）。"
-                        f"1つの知識の内容は10000文字以内である必要があります。"
-                        f"より小さいファイルを使用するか、ファイルを分割してアップロードしてください。"
-                    ),
-                },
-            )
+        # One piece of knowledge has the same limit as manual input (the Manager decides; this only looks at the character count)
+        get_persona_memory_manager().check_knowledge_file_content(markdown_content)
 
-        # ファイル名から拡張子を除去してトピック名を生成
+        # Build the topic name by removing the extension from the file name
         topic_name = Path(file.filename).stem  # type: ignore[arg-type]
 
         logger.info(
@@ -1383,6 +1659,20 @@ async def upload_knowledge_file_preview(
             {"request": request, "error": user_message_for(e)},
         )
 
+    except PersonaMemoryManagerError as e:
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            raise  # Unmanageable/nonexistent personas give the same 404
+        logger.warning("Knowledge preview rejected", exc_info=True)
+        return templates.TemplateResponse(
+            request,
+            "persona/partials/knowledge_file_error.html",
+            {"request": request, "error": user_message_for(e)},
+        )
+
+    except CodedError:
+        # Lookup failures (503) and the like are left to the shared exception handler
+        raise
+
     except Exception as e:
         logger.error(
             "Unexpected error uploading knowledge file for persona %s",
@@ -1401,24 +1691,22 @@ async def upload_knowledge_file_preview(
         )
 
 
-# ナレッジベース紐付け関連エンドポイント
+# Knowledge base binding endpoints
 
 
 @router.get("/{persona_id}/kb-binding", response_class=HTMLResponse)
 async def get_kb_binding(request: Request, persona_id: str) -> Any:
-    """ペルソナのナレッジベース紐付け情報を取得"""
-    persona_manager = get_persona_manager()
-    knowledge_bases, binding = persona_manager.get_kb_binding(persona_id)
+    """Show the persona's knowledge base binding. Readable users only; actions only for those who can manage.
 
+    Unreadable/nonexistent (404) is answered by the shared exception handler.
+    """
+    view = await _run(
+        get_persona_manager().get_kb_binding, _principal(request), persona_id
+    )
     return templates.TemplateResponse(
         request,
         "persona/partials/kb_binding.html",
-        {
-            "request": request,
-            "persona_id": persona_id,
-            "knowledge_bases": knowledge_bases,
-            "binding": binding,
-        },
+        {"request": request, "persona_id": persona_id, "view": view},
     )
 
 
@@ -1429,52 +1717,49 @@ async def create_kb_binding(
     kb_id: str = Form(...),
     metadata_filters_json: str = Form(default="{}"),
 ) -> Any:
-    """ナレッジベース紐付けを作成（既存があれば上書き）"""
-    persona_manager = get_persona_manager()
+    """Create a knowledge base binding (overwrites an existing one).
 
+    Unmanageable (403) and unreadable/unusable KBs (404) are answered by the shared exception handler.
+    """
     try:
         metadata_filters = (
             json.loads(metadata_filters_json) if metadata_filters_json else {}
         )
     except json.JSONDecodeError:
         metadata_filters = {}
+    if not isinstance(metadata_filters, dict):
+        metadata_filters = {}
 
-    persona_manager.create_kb_binding(
-        persona_id=persona_id,
-        kb_id=kb_id,
+    await _run(
+        get_persona_manager().create_kb_binding,
+        _principal(request),
+        persona_id,
+        kb_id,
         metadata_filters=metadata_filters,
     )
-
     return await get_kb_binding(request, persona_id)
 
 
-@router.delete("/{persona_id}/kb-binding/{binding_id}", response_class=HTMLResponse)
-async def delete_kb_binding(request: Request, persona_id: str, binding_id: str) -> Any:
-    """ナレッジベース紐付けを解除"""
-    persona_manager = get_persona_manager()
-    persona_manager.delete_kb_binding(binding_id)
-
+@router.delete("/{persona_id}/kb-binding", response_class=HTMLResponse)
+async def delete_kb_binding(request: Request, persona_id: str) -> Any:
+    """Remove the knowledge base binding. There is only one KB, so no ID is taken."""
+    await _run(get_persona_manager().delete_kb_binding, _principal(request), persona_id)
     return await get_kb_binding(request, persona_id)
 
 
-# データセット紐付け関連エンドポイント
+# Dataset binding endpoints
 
 
 @router.get("/{persona_id}/dataset-bindings", response_class=HTMLResponse)
 async def get_dataset_bindings(request: Request, persona_id: str) -> Any:
-    """ペルソナのデータセット紐付け一覧を取得"""
-    persona_manager = get_persona_manager()
-    datasets, bindings_map = persona_manager.get_dataset_bindings(persona_id)
-
+    """Show the persona's dataset bindings. Readable users only; actions only for those who can manage."""
+    view = await _run(
+        get_persona_manager().get_dataset_bindings, _principal(request), persona_id
+    )
     return templates.TemplateResponse(
         request,
         "persona/partials/dataset_bindings.html",
-        {
-            "request": request,
-            "persona_id": persona_id,
-            "datasets": datasets,
-            "bindings_map": bindings_map,
-        },
+        {"request": request, "persona_id": persona_id, "view": view},
     )
 
 
@@ -1486,13 +1771,17 @@ async def create_dataset_binding(
     key_name: str = Form(default=""),
     key_value: str = Form(default=""),
 ) -> Any:
-    """データセット紐付けを作成"""
-    persona_manager = get_persona_manager()
+    """Create a dataset binding.
 
+    Unmanageable (403) and unreadable (404) are answered by the shared exception handler. When the dataset
+    is unusable or a column is missing, the wording is shown in a dedicated area inside the dialog.
+    """
     try:
-        persona_manager.create_dataset_binding(
-            persona_id=persona_id,
-            dataset_id=dataset_id,
+        await _run(
+            get_persona_manager().create_dataset_binding,
+            _principal(request),
+            persona_id,
+            dataset_id,
             key_name=key_name,
             key_value=key_value,
         )
@@ -1511,145 +1800,124 @@ async def create_dataset_binding(
 
 
 @router.delete(
-    "/{persona_id}/dataset-bindings/{binding_id}", response_class=HTMLResponse
+    "/{persona_id}/dataset-bindings/{dataset_id}", response_class=HTMLResponse
 )
 async def delete_dataset_binding(
-    request: Request, persona_id: str, binding_id: str
+    request: Request, persona_id: str, dataset_id: str
 ) -> Any:
-    """データセット紐付けを削除"""
-    persona_manager = get_persona_manager()
-    persona_manager.delete_dataset_binding(binding_id)
-
+    """Remove a dataset binding. A dedicated dataset is removed with it."""
+    await _run(
+        get_persona_manager().delete_dataset_binding,
+        _principal(request),
+        persona_id,
+        dataset_id,
+    )
     return await get_dataset_bindings(request, persona_id)
 
 
+_PREVIEW_FAILED = "データの取得に失敗しました"
+
+
+def _preview_error(request: Request, message: str) -> Any:
+    """The preview partial with no rows and the catalog wording."""
+    return templates.TemplateResponse(
+        request,
+        "persona/partials/dataset_preview.html",
+        {
+            "request": request,
+            "columns": [],
+            "rows": [],
+            "total_count": 0,
+            "error": message,
+        },
+    )
+
+
 @router.get(
-    "/{persona_id}/dataset-bindings/{binding_id}/preview", response_class=HTMLResponse
+    "/{persona_id}/dataset-bindings/{dataset_id}/preview", response_class=HTMLResponse
 )
 async def preview_dataset_binding(
-    request: Request, persona_id: str, binding_id: str
+    request: Request, persona_id: str, dataset_id: str
 ) -> Any:
-    """紐付けデータセットのプレビュー表示"""
-    try:
-        from src.managers.dataset_manager import DatasetManager, DatasetManagerError
+    """Preview of the bound datasets.
 
-        manager = DatasetManager()
-        try:
-            data = manager.preview_binding_data(persona_id, binding_id)
-        except DatasetManagerError as e:
-            logger.warning("Dataset preview error", exc_info=True)
-            return templates.TemplateResponse(
-                request,
-                "persona/partials/dataset_preview.html",
-                {
-                    "request": request,
-                    "columns": [],
-                    "rows": [],
-                    "total_count": 0,
-                    "error": user_message_for(e, default="データの取得に失敗しました"),
-                },
-            )
+    If the persona is unreadable, 404 (shared exception handler). An organization asset that has no binding or is unusable
+    shows only wording, with no row.
+    """
+    try:
+        data = await _run(
+            get_persona_manager().preview_binding_data,
+            _principal(request),
+            persona_id,
+            dataset_id,
+        )
         return templates.TemplateResponse(
             request,
             "persona/partials/dataset_preview.html",
             {"request": request, **data},
         )
+    except PersonaManagerError as e:
+        logger.warning("Dataset preview error", exc_info=True)
+        return _preview_error(request, user_message_for(e, default=_PREVIEW_FAILED))
+    except CodedError:
+        # Unreadable (404) and lookup failures (503) are answered by the shared exception handler
+        raise
     except Exception as e:
         logger.error("Dataset preview error", exc_info=True)
-        return templates.TemplateResponse(
-            request,
-            "persona/partials/dataset_preview.html",
-            {
-                "request": request,
-                "columns": [],
-                "rows": [],
-                "total_count": 0,
-                "error": user_message_for(e, default="データの取得に失敗しました"),
-            },
-        )
+        return _preview_error(request, user_message_for(e, default=_PREVIEW_FAILED))
+
+
+@router.get("/{persona_id}/export")
+async def export_persona(request: Request, persona_id: str) -> Any:
+    """Download a persona as Markdown. All readable users.
+
+    Unreadable/nonexistent (404) is answered by the shared exception handler. A Japanese file name is
+    passed as RFC 5987 ``filename*``, and ``filename`` holds an ASCII substitute name.
+    """
+    export = await _run(
+        get_persona_manager().export_persona, _principal(request), persona_id
+    )
+    disposition = "attachment; filename=\"persona.md\"; filename*=UTF-8''" + quote(
+        export.filename, safe=""
+    )
+    return Response(
+        content=export.body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": disposition, "Cache-Control": "no-store"},
+    )
 
 
 @router.post("/save-selected", response_class=HTMLResponse)
 async def save_selected_personas(request: Request, persona_ids: str = Form(...)) -> Any:
-    """選択された複数ペルソナを保存（htmx対応）"""
+    """Save several selected candidates (htmx supported).
+
+    Hold -> save -> clean up are called in order in one thread. If even one cannot be held, nothing is saved.
+    Shows the number saved and the names of the candidates that could not be saved.
+    """
+    principal = _principal(request)
     try:
-        # カンマ区切りのIDリストをパース
         id_list = [pid.strip() for pid in persona_ids.split(",") if pid.strip()]
+        result = await _run(_save_candidates, principal, id_list)
 
-        if not id_list:
-            logger.warning("No personas selected for saving")
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(
-                            ErrorCode.PERSONA_SELECTION_REQUIRED
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
-
-        logger.info(f"Starting save of {len(id_list)} personas")
-
-        persona_manager = get_persona_manager()
-        saved_count = 0
-        cache_miss_count = 0
-
-        # 各ペルソナを保存
-        gen_manager = get_persona_generation_manager()
-        for persona_id in id_list:
-            try:
-                # TTLキャッシュからペルソナを取得
-                persona = gen_manager.get_cached_persona(persona_id)
-                if persona:
-                    persona_manager.save_persona(persona)
-                    saved_count += 1
-                    logger.info(
-                        f"Successfully saved persona: {persona.name} (ID: {persona_id})"
-                    )
-                else:
-                    cache_miss_count += 1
-                    logger.warning(f"Persona not found (ID: {persona_id})")
-            except Exception as e:
-                logger.error(f"Persona save error (ID: {persona_id}): {e}")
-                # 個別のエラーは続行
-                continue
-
-        # 保存後、キャッシュから削除
-        for persona_id in id_list:
-            gen_manager.pop_cached_persona(persona_id)
-
-        if saved_count == 0:
-            if cache_miss_count == len(id_list):
-                error_msg = user_message_for_code(
-                    ErrorCode.GENERATION_PERSONA_CACHE_EXPIRED
-                )
-            else:
-                error_msg = user_message_for_code(ErrorCode.PERSONA_OPERATION_FAILED)
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {"request": request, "error": error_msg},
-                    status_code=500,
-                )
-            )
-
-        logger.info(f"Completed saving {saved_count} personas")
-
-        # 成功メッセージを返す
+        logger.info(f"Completed saving {result.saved_count} personas")
         return templates.TemplateResponse(
             request,
             "persona/partials/save_success.html",
-            {"request": request, "saved_count": saved_count},
+            {
+                "request": request,
+                "saved_count": result.saved_count,
+                "failed_names": list(result.failed_names),
+            },
         )
 
+    except CodedError as e:
+        # Candidates that cannot be held (someone else's, expired, being saved) give 404; no selection gives a 400 toast.
+        # The candidate list and selection state stay on screen
+        logger.warning("Saving selected personas failed", exc_info=True)
+        return toast_response(e, status_code=http_status_for(e.code))
     except Exception as e:
-        # 再試行で解決しうるエラーは候補一覧を消さずトーストで通知する
-        # （選択状態を保ったまま保存し直せるようにする）
+        # Errors that a retry can fix are shown as a toast without clearing the candidate list
+        # (so the user can save again with the selection kept)
         logger.error("Unexpected error saving personas", exc_info=True)
         return toast_response(
             e, default="ペルソナの保存中にエラーが発生しました", status_code=500

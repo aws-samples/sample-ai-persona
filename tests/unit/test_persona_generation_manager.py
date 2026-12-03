@@ -1,16 +1,19 @@
-"""PersonaGenerationManager のデータセット分析連携（source 経路）テスト。"""
+"""Tests for PersonaGenerationManager dataset analysis integration (source path)."""
 
 import os
 from unittest.mock import Mock
 
 import pytest
 
-# モジュール経由で参照し import 形式を from ... import に統一する
-# （同一モジュールの import / import from 混在を避ける。config / save_temp_csv 等の
-#  monkeypatch もこのハンドル経由で行う）。
+# Reference through the module so the import style stays uniform (``from ... import``);
+# monkeypatching config / save_temp_csv etc. also goes through this handle.
 from src.managers import persona_generation_manager as mod
+from tests.conftest import MEMBER_A
 
 pytestmark = pytest.mark.unit
+
+#: Generation requires ai:execute (generate takes the user)
+MEMBER = MEMBER_A.principal()
 
 
 def _valid_result():
@@ -44,8 +47,9 @@ def _manager(dataset_service=None, run_side_effect=None):
         ds.build_source_tools.return_value = [Mock()]
     return mod.PersonaGenerationManager(
         agent_service=agent_service,
-        database_service=Mock(),
         dataset_analysis_service=ds,
+        candidate_store=Mock(),
+        s3_service=None,
     )
 
 
@@ -60,7 +64,7 @@ class TestExtractFileTexts:
             assert d["alias"] == "source_1"
             assert d["columns"] == ["region", "amount"]
             assert os.path.exists(d["path"])
-            # combined text は別名を使い、元ファイル名を出さない
+            # The combined text uses an alias and does not expose the original file name
             assert "source_1" in combined
             assert "購買履歴" not in combined
         finally:
@@ -87,7 +91,7 @@ class TestExtractFileTexts:
             detail = descriptors[0]["columns_detail"]
             names = [c["name"] for c in detail]
             assert names == ["region", "amount"]
-            # 型が推定され、プロンプトにも型が現れる
+            # The type is inferred and appears in the prompt
             prompt = mgr._build_user_prompt("data", 1, descriptors)
             assert "(integer)" in prompt or "(string)" in prompt
         finally:
@@ -126,7 +130,8 @@ class TestTempCleanup:
     def test_temp_removed_on_success(self, monkeypatch):
         mgr = _manager()
         created = self._capture_paths(mgr, monkeypatch)
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER,
             file_contents=[(b"region,amount\neast,10\n", "d.csv")],
             data_type="purchase",
             persona_count=1,
@@ -134,8 +139,8 @@ class TestTempCleanup:
         assert created and all(not os.path.exists(p) for p in created)
 
     def test_temp_removed_on_schema_parse_error(self, monkeypatch):
-        # analyze_csv_schema が Manager 例外以外（_csv.Error 等）を投げても
-        # temp CSV は残らない（_extract_file_texts の except が広いこと）。
+        # Even if analyze_csv_schema raises a non-Manager exception (e.g. _csv.Error),
+        # the temp CSV is not left behind (the except in _extract_file_texts is broad).
         mgr = _manager()
         created = self._capture_paths(mgr, monkeypatch)
 
@@ -144,13 +149,13 @@ class TestTempCleanup:
 
         monkeypatch.setattr(mod, "analyze_csv_schema", boom)
 
-        with pytest.raises(Exception):  # noqa: B017 - Manager 例外に限定されない
+        with pytest.raises(Exception):  # noqa: B017 - not limited to Manager exceptions
             mgr._extract_file_texts([(b"region,amount\neast,10\n", "d.csv")])
         assert created and all(not os.path.exists(p) for p in created)
 
     def test_preview_header_omits_tool_claim(self):
-        # プレビュー見出しは analyze_dataset 可用性を主張しない
-        # （有効判定前に生成されるため、無効時の誤誘導を避ける）。
+        # The preview heading does not claim analyze_dataset availability
+        # (it is generated before the enabled check, so avoid misleading when disabled).
         mgr = _manager()
         combined, descriptors = mgr._extract_file_texts(
             [(b"region,amount\neast,10\n", "d.csv")]
@@ -164,14 +169,15 @@ class TestTempCleanup:
             cleanup_temp_files([d["path"] for d in descriptors])
 
     def test_temp_removed_on_tool_build_exception(self, monkeypatch):
-        # build_source_tools が失敗しても temp CSV は残らない（抽出直後から finally）。
+        # The temp CSV is not left behind even if build_source_tools fails (finally right after extraction).
         ds = Mock()
         ds.build_source_tools.side_effect = RuntimeError("tool build boom")
         mgr = _manager(dataset_service=ds)
         created = self._capture_paths(mgr, monkeypatch)
 
         with pytest.raises(mod.PersonaGenerationManagerError):
-            mgr.generate_and_cache(
+            mgr.generate(
+                MEMBER,
                 file_contents=[(b"region,amount\neast,10\n", "d.csv")],
                 data_type="purchase",
                 persona_count=1,
@@ -184,7 +190,8 @@ class TestEffectiveFlag:
         monkeypatch.setattr(mod.config, "ENABLE_DATASET_ANALYSIS", False)
         ds = Mock()
         mgr = _manager(dataset_service=ds)
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER,
             file_contents=[(b"region,amount\neast,10\n", "d.csv")],
             data_type="purchase",
             persona_count=1,
@@ -196,15 +203,81 @@ class TestEffectiveFlag:
         ds = Mock()
         ds.build_source_tools.return_value = [Mock()]
         mgr = _manager(dataset_service=ds)
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER,
             file_contents=[(b"region,amount\neast,10\n", "d.csv")],
             data_type="purchase",
             persona_count=1,
         )
         ds.build_source_tools.assert_called_once()
-        # 採番済み別名で呼ばれる
+        # Called with the assigned alias
         descriptors = ds.build_source_tools.call_args[0][0]
         assert descriptors[0]["alias"] == "source_1"
+
+
+class TestDataAgentNotAllowed:
+    """data_type=dwh generation is stopped."""
+
+    @pytest.fixture
+    def not_allowed(self, monkeypatch):
+        monkeypatch.setattr(mod.config, "DATA_AGENT_ALLOWED", False)
+        monkeypatch.setattr(mod.config, "DATA_AGENT_RUNTIME_ARN", "arn:agent")
+
+    def test_dwh_generation_stops_before_any_tool_is_built(
+        self, monkeypatch, not_allowed
+    ):
+        from src.models.errors import ErrorCode
+        from tests.error_helpers import raises_code
+
+        create_tool = Mock()
+        monkeypatch.setattr(
+            "src.services.data_agent_service.create_data_agent_tool", create_tool
+        )
+        mgr = _manager()
+        with raises_code(
+            mod.PersonaGenerationManagerError, ErrorCode.DATA_AGENT_NOT_ALLOWED
+        ):
+            mgr.generate(
+                MEMBER,
+                file_contents=[],
+                data_type="dwh",
+                persona_count=1,
+                data_description="購買",
+            )
+        create_tool.assert_not_called()
+        mgr.agent_service.run_persona_generation.assert_not_called()
+
+    def test_pre_check_stops_too(self, not_allowed):
+        from src.models.errors import ErrorCode
+        from tests.error_helpers import raises_code
+
+        with raises_code(
+            mod.PersonaGenerationManagerError, ErrorCode.DATA_AGENT_NOT_ALLOWED
+        ):
+            _manager().ensure_data_agent_allowed(MEMBER)
+
+    def test_pre_check_needs_ai_execute_first(self, not_allowed):
+        from src.models.errors import AccessDeniedError
+        from tests.conftest import NO_ROLE
+
+        with pytest.raises(AccessDeniedError):
+            _manager().ensure_data_agent_allowed(NO_ROLE.principal())
+
+    def test_pre_check_passes_when_allowed(self, monkeypatch):
+        monkeypatch.setattr(mod.config, "DATA_AGENT_ALLOWED", True)
+        _manager().ensure_data_agent_allowed(MEMBER)
+
+    def test_file_generation_is_not_affected(self, not_allowed):
+        mgr = _manager()
+        result = mgr.generate(
+            MEMBER,
+            file_contents=[
+                ("顧客インタビューの十分に長い本文です。".encode("utf-8"), "a.txt")
+            ],
+            data_type="interview",
+            persona_count=1,
+        )
+        assert len(result.personas) == 1
 
 
 class TestConstructorDI:
@@ -212,7 +285,6 @@ class TestConstructorDI:
         ds = Mock()
         mgr = mod.PersonaGenerationManager(
             agent_service=Mock(),
-            database_service=Mock(),
             dataset_analysis_service=ds,
         )
         assert mgr.dataset_analysis_service is ds

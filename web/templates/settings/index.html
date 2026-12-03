@@ -1,59 +1,90 @@
 {% extends "base.html" %}
+{% from "components/dialog.html" import dialog, dialog_open_button %}
+{% from "components/feature_badges.html" import feature_badges %}
 
 {% block content %}
 <div class="max-w-6xl mx-auto">
     <h1 class="text-2xl font-bold text-gray-800 mb-6">システム設定</h1>
     
-    <!-- データ連携機能 + データセット管理（1つのカード） -->
+    <!-- Visibility of advanced generation (beta) and AI detailed analysis. Not shown in environments where the feature is off (closed network). -->
+    {% if show_advanced_generation_settings %}
+    <section aria-labelledby="advanced-generation-settings-title" class="bg-white rounded-lg shadow-md p-6 mb-6">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <h2 id="advanced-generation-settings-title" class="text-lg font-semibold text-gray-700">高度な生成（ベータ）</h2>
+            {{ feature_badges(["ペルソナ生成"]) }}
+        </div>
+        <p class="text-xs text-gray-500 mb-4">高度な生成の利用範囲と、AI による詳細分析を使えるかを決めます</p>
+        <div id="advanced-generation-settings" hx-get="/settings/advanced-generation" hx-trigger="load"
+             data-testid="advanced-generation-settings">
+            <p class="text-sm text-gray-500">読み込み中…</p>
+        </div>
+    </section>
+    {% endif %}
+
+    <!-- Whether GPT models can be chosen in discussions and interviews. Not shown where GPT cannot be offered (closed network, jp scope). -->
+    {% if show_persona_models_settings %}
+    <section aria-labelledby="persona-models-settings-title" class="bg-white rounded-lg shadow-md p-6 mb-6">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <h2 id="persona-models-settings-title" class="text-lg font-semibold text-gray-700">モデル拡張オプション</h2>
+            {{ feature_badges(["インタビュー", "議論"]) }}
+        </div>
+        <p class="text-xs text-gray-500 mb-4">しっかり議論とインタビューで、ペルソナやファシリテーターに GPT モデルを選べるようにするかを決めます</p>
+        <div id="persona-models-settings" hx-get="/settings/persona-models" hx-trigger="load"
+             data-testid="persona-models-settings">
+            <p class="text-sm text-gray-500">読み込み中…</p>
+        </div>
+    </section>
+    {% endif %}
+
+    <!-- Data integration + dataset management (one card) -->
     <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-        <h2 class="text-lg font-semibold text-gray-700 mb-4">データ連携機能</h2>
+        <div class="flex flex-wrap items-center gap-2 mb-4">
+            <h2 class="text-lg font-semibold text-gray-700">データ連携機能</h2>
+            {{ feature_badges(["インタビュー", "議論"]) }}
+        </div>
         <p class="text-sm text-gray-500 mb-2">
             登録したデータセットをペルソナに紐付けると、議論やインタビューのときに、
             ペルソナが自分のデータ（購買履歴や行動ログなど）を参照して、
             より具体的で根拠のある発言ができるようになります。
         </p>
 
-        <!-- データセット管理（同カード内） -->
+        <!-- Dataset management (in the same card) -->
         <div class="border-t border-gray-200 mt-6 pt-6">
             <div class="flex justify-between items-center mb-4">
                 <h3 class="text-base font-semibold text-gray-700">データセット管理</h3>
-                <button 
-                    class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition"
-                    onclick="document.getElementById('upload-modal').classList.remove('hidden')"
-                >
-                    + 新規アップロード
-                </button>
+                {{ dialog_open_button("upload-modal", "+ 新規アップロード", classes="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition") }}
             </div>
             
-            <div id="dataset-list" hx-get="/settings/datasets" hx-trigger="load">
+            <div id="dataset-list" data-reload-url="/settings/datasets">
                 {% include "settings/partials/dataset_list.html" %}
             </div>
         </div>
     </div>
 
-    <!-- ナレッジベース管理 -->
+    <!-- Knowledge base management -->
     <div class="bg-white rounded-lg shadow-md p-6">
         <div class="flex justify-between items-center mb-4">
             <div>
-                <h2 class="text-lg font-semibold text-gray-700">ナレッジベース管理</h2>
+                <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="text-lg font-semibold text-gray-700">ナレッジベース管理</h2>
+                    {{ feature_badges(["インタビュー", "議論"]) }}
+                </div>
                 <p class="text-xs text-gray-500 mt-1">Bedrock Knowledge Basesを登録して、ペルソナがRAGで情報を取得できるようにします</p>
             </div>
-            <button 
-                class="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition"
-                onclick="document.getElementById('kb-register-modal').classList.remove('hidden')"
-            >
-                + ナレッジベース登録
-            </button>
+            {{ dialog_open_button("kb-register-modal", "+ ナレッジベース登録", classes="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition") }}
         </div>
         
-        <div id="kb-list" hx-get="/settings/knowledge-bases" hx-trigger="load">
+        <div id="kb-list" data-reload-url="/settings/knowledge-bases">
             {% include "settings/partials/kb_list.html" %}
         </div>
     </div>
 
-    <!-- データ分析エージェント DWH連携設定 -->
+    <!-- Data analysis agent DWH integration settings -->
     <div class="bg-white rounded-lg shadow-md p-6 mt-6">
-        <h2 class="text-lg font-semibold text-gray-700 mb-2">データ分析エージェント 連携</h2>
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <h2 class="text-lg font-semibold text-gray-700">データ分析エージェント 連携</h2>
+            {{ feature_badges(["ペルソナ生成", "レポート"]) }}
+        </div>
         <p class="text-xs text-gray-500 mb-4">データ分析エージェントと連携して、ペルソナ分析やインサイト分析を行います</p>
 
         <div id="data-agent-settings" hx-get="/settings/data-agent/status" hx-trigger="load">
@@ -62,23 +93,11 @@
     </div>
 </div>
 
-<!-- ナレッジベース登録モーダル -->
-<div id="kb-register-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-    <div class="bg-white rounded-lg shadow-xl max-w-md w-full mx-4">
-        <div class="p-6">
-            <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-semibold text-gray-900">ナレッジベースを登録</h3>
-                <button onclick="document.getElementById('kb-register-modal').classList.add('hidden')" class="text-gray-500 hover:text-gray-700">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                    </svg>
-                </button>
-            </div>
-            
+<!-- Knowledge base registration dialog (Dialog in app.js handles open/close and closes it after a successful save) -->
+{% call dialog("kb-register-modal", "ナレッジベースを登録", close_on_success=True) %}
             <form hx-post="/settings/knowledge-bases"
                   hx-target="#kb-list"
-                  hx-swap="innerHTML"
-                  hx-on::after-request="if(event.detail.successful) document.getElementById('kb-register-modal').classList.add('hidden')">
+                  hx-swap="innerHTML">
                 <div class="mb-4">
                     <label class="block text-sm font-medium text-gray-700 mb-2">ナレッジベースID <span class="text-red-500">*</span></label>
                     <input type="text" name="knowledge_base_id" required
@@ -88,6 +107,17 @@
                         title="英数字のみ入力可能です"
                     />
                     <p class="text-xs text-gray-400 mt-1">Bedrock Knowledge BasesのID（英数字）</p>
+                </div>
+
+                <div class="mb-4">
+                    <label for="kb-register-type" class="block text-sm font-medium text-gray-700 mb-2">種類 <span class="text-red-500">*</span></label>
+                    <select id="kb-register-type" name="kb_type" required
+                        class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        {%- for value, label in kb_type_labels.items() %}
+                        <option value="{{ value }}"{% if value == kb_type_recommended %} selected{% endif %}>{{ label }}</option>
+                        {%- endfor %}
+                    </select>
+                    <p class="text-xs text-gray-400 mt-1">Bedrock で作成したときの種類に合わせてください（検索のしかたが変わります）</p>
                 </div>
                 
                 <div class="mb-4">
@@ -108,30 +138,17 @@
                 </div>
                 
                 <div class="flex justify-end gap-2 pt-4 border-t">
-                    <button type="button" onclick="document.getElementById('kb-register-modal').classList.add('hidden')" 
+                    <button type="button" data-dialog-close data-testid="kb-register-modal-cancel"
                             class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded">キャンセル</button>
                     <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700">登録</button>
                 </div>
             </form>
-        </div>
-    </div>
-</div>
+{% endcall %}
 
-<!-- アップロードモーダル -->
-<div id="upload-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-    <div class="bg-white rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
-        <div class="p-6">
-            <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-semibold text-gray-900">データセットをアップロード</h3>
-                <button onclick="closeUploadModal()" class="text-gray-500 hover:text-gray-700">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                    </svg>
-                </button>
-            </div>
-            
+<!-- Upload dialog (input is reset on dialog:closed when it closes) -->
+{% call dialog("upload-modal", "データセットをアップロード", panel_class="max-w-2xl") %}
             <form id="upload-form" x-data="{ step: 1, columns: [], filename: '', rowCount: 0, uploading: false }">
-                <!-- Step 1: ファイル選択 -->
+                <!-- Step 1: file selection -->
                 <div x-show="step === 1">
                     <div class="mb-4 p-4 bg-gray-50 rounded-md">
                         <p class="text-sm text-gray-600">
@@ -178,7 +195,7 @@
                     </div>
                 </div>
                 
-                <!-- Step 2: スキーマ確認・編集 -->
+                <!-- Step 2: schema review and editing -->
                 <div x-show="step === 2">
                     <div id="schema-preview" class="mb-4"></div>
                     
@@ -224,13 +241,11 @@
                     </div>
                 </div>
             </form>
-        </div>
-    </div>
-</div>
+{% endcall %}
 
 <script>
-// 安全なinnerHTML設定（DOMPurifyでサニタイズ）
-// NOTE: onchangeはサーバーサイドテンプレート(schema_preview.html)で使用されるため許可
+// Safe innerHTML assignment (sanitized with DOMPurify)
+// NOTE: onchange is allowed because it is used by the server-side template (schema_preview.html)
 function safeSetInnerHTML(elementOrId, html) {
     const el = typeof elementOrId === 'string' ? document.getElementById(elementOrId) : elementOrId;
     if (el) {
@@ -254,15 +269,23 @@ function updateColumnDesc(index, value) {
 
 let uploadFormData = { columns: [], filename: '', rowCount: 0 };
 
+// Reset the input when the upload dialog closes (x, Escape, or after upload)
+document.addEventListener('dialog:closed', function(evt) {
+    if (evt.detail && evt.detail.id === 'upload-modal') resetUploadForm();
+});
+
 function closeUploadModal() {
-    document.getElementById('upload-modal').classList.add('hidden');
-    // フォームをリセット
+    htmx.trigger(document.body, 'dialogClose', {id: 'upload-modal'});
+}
+
+function resetUploadForm() {
+    // Reset the form
     const form = document.getElementById('upload-form');
     form.reset();
     document.getElementById('csv-selected-file').textContent = '';
     safeSetInnerHTML('schema-preview', '');
     uploadFormData = { columns: [], filename: '', rowCount: 0 };
-    // Alpine.jsのstepをリセット
+    // Reset the Alpine.js step
     if (form._x_dataStack) {
         form._x_dataStack[0].step = 1;
         form._x_dataStack[0].uploading = false;
@@ -278,13 +301,13 @@ function handleCsvFileSelect(file) {
     document.getElementById('csv-selected-file').textContent = `選択中: ${file.name}`;
     uploadFormData.filename = file.name;
     
-    // Alpine.jsのuploadingをtrueに
+    // Set Alpine.js uploading to true
     const form = document.getElementById('upload-form');
     if (form._x_dataStack) {
         form._x_dataStack[0].uploading = true;
     }
     
-    // スキーマ解析
+    // Schema analysis
     const formData = new FormData();
     formData.append('file', file);
     
@@ -293,14 +316,14 @@ function handleCsvFileSelect(file) {
         .then(html => {
             safeSetInnerHTML('schema-preview', html);
             
-            // スキーマデータを取得
+            // Get the schema data
             const colData = document.querySelector('#schema-preview [data-columns]');
             if (colData) {
                 uploadFormData.columns = JSON.parse(colData.dataset.columns);
                 uploadFormData.rowCount = parseInt(colData.dataset.rowcount || 0);
             }
             
-            // Step 2に進む
+            // Go to Step 2
             if (form._x_dataStack) {
                 form._x_dataStack[0].step = 2;
                 form._x_dataStack[0].uploading = false;

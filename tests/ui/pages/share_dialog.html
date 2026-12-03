@@ -1,0 +1,24 @@
+{% extends "_frame.html" %}
+{% from "components/bulk_select.html" import bulk_select_bar, bulk_select_row %}
+{% from "components/list_tabs.html" import list_tabpanel %}
+{#
+  Component page for the share dialog. Puts one share-settings button and the
+  bulk action bar inside the list (list_tabpanel), with a single dialog per page.
+#}
+{% block component %}
+{% call list_tabpanel("persona-list", "mine", "/persona/management") %}
+{{ bulk_select_bar("persona", True, "共有先を設定", "share-dialog") }}
+<ul class="divide-y">
+    {% for value, name in rows %}
+    <li class="flex items-center gap-3 py-2">
+        {{ bulk_select_row(value, name, True) }}
+        <span class="text-gray-700">{{ name }}</span>
+        <button type="button" aria-haspopup="dialog" data-dialog-open="share-dialog"
+                data-share-url="/share/persona/{{ value }}/dialog" data-testid="share-{{ value }}"
+                class="text-blue-600 text-sm">{{ name }} の共有先を設定</button>
+    </li>
+    {% endfor %}
+</ul>
+{% endcall %}
+{% include "sharing/partials/share_dialog.html" %}
+{% endblock %}

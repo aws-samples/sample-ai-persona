@@ -1,10 +1,65 @@
-<!-- データセット紐付け一覧パーシャル -->
-{% if not datasets %}
-<p class="text-gray-500 text-sm">利用可能なデータセットがありません。<a href="/settings" class="text-cyan-600 hover:underline">設定</a>からデータセットを追加してください。</p>
+<!-- Dataset binding list partial -->
+{% from "components/dialog.html" import dialog, dialog_open_button %}
+{% from "components/status_label.html" import status_label %}
+{#
+  Arguments:
+    persona_id ... target persona
+    view       ... DatasetBindingsView (bindings: current bindings, manageable: whether they can be changed, choices: organization datasets that can be bound; filled only for users who can manage)
+  Add and unbind are shown only to users who can manage. Preview is shown to anyone who can read, but an organization asset the user cannot use shows "利用権限なし" in text and no preview.
+  Unbind and preview URLs use the dataset ID.
+#}
+{% if not view.bindings and not view.choices %}
+<p class="text-gray-500 text-sm">
+    {%- set badge = user_badge(request) if request is defined else none %}
+    {%- if view.manageable and badge and badge.can_manage_settings %}紐付けられるデータセットがありません。<a href="/settings" class="text-cyan-600 hover:underline">設定</a>からデータセットを追加してください。
+    {#- The settings screen is admin-only. Members get no link to a screen they cannot open. #}
+    {%- elif view.manageable %}紐付けられるデータセットがありません。使えるデータセットの追加は、管理者に依頼してください。
+    {%- else %}紐付けられたデータセットはありません。{% endif -%}
+</p>
 {% else %}
 <div class="space-y-3">
-    {% for dataset in datasets %}
-    <div class="border border-gray-200 rounded-lg p-4" x-data="{ showModal: false, showPreview: false }">
+    {% for row in view.bindings %}
+    <div class="border border-gray-200 rounded-lg p-4" data-testid="dataset-binding-row">
+        <div class="flex items-center justify-between">
+            <div class="flex-1">
+                <h4 class="font-medium text-gray-900">{{ row.name }}
+                    {%- if row.dedicated %} {{ status_label("このペルソナ専用") }}{% endif %}
+                    {%- if not row.usable %} {{ status_label("利用権限なし") }}{% endif %}</h4>
+                {% if row.binding_keys %}
+                <p class="mt-2 text-xs text-gray-500">
+                    キー: {% for k, v in row.binding_keys.items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
+                </p>
+                {% else %}
+                <p class="mt-2 text-xs text-amber-600">全行対象（キー指定なし）</p>
+                {% endif %}
+            </div>
+            <div class="ml-4 flex items-center gap-2">
+                <span class="text-xs text-green-600 bg-green-50 px-2 py-1 rounded">紐付け済み</span>
+                {% if view.manageable %}
+                <button
+                    hx-delete="/persona/{{ persona_id }}/dataset-bindings/{{ row.target_id }}"
+                    hx-target="#dataset-binding-content"
+                    hx-swap="innerHTML"
+                    hx-confirm="{% if row.dedicated %}この紐付けを解除しますか？このペルソナ専用のデータセットも削除されます。{% else %}この紐付けを解除しますか？{% endif %}"
+                    class="text-red-500 hover:text-red-700 text-sm"
+                >解除</button>
+                {% endif %}
+                {% if row.usable %}
+                {{ dialog_open_button("dataset-preview-" ~ row.target_id, "プレビュー", classes="text-cyan-600 hover:text-cyan-800 text-sm font-medium") }}
+                {% endif %}
+            </div>
+        </div>
+        {% if row.usable %}
+        <!-- Preview dialog (view only; loads content on open and closes on backdrop click) -->
+        {{ dialog("dataset-preview-" ~ row.target_id, row.name ~ " - データプレビュー",
+                  content_url="/persona/" ~ persona_id ~ "/dataset-bindings/" ~ row.target_id ~ "/preview",
+                  close_on_backdrop=True, panel_class="max-w-4xl") }}
+        {% endif %}
+    </div>
+    {% endfor %}
+
+    {% for dataset in view.choices %}
+    <div class="border border-gray-200 rounded-lg p-4">
         <div class="flex items-center justify-between">
             <div class="flex-1">
                 <h4 class="font-medium text-gray-900">{{ dataset.name }}</h4>
@@ -14,69 +69,14 @@
                 <p class="text-xs text-gray-400 mt-1">{{ dataset.row_count }}行 / {{ dataset.columns|length }}列</p>
             </div>
             <div class="ml-4">
-                {% set binding = bindings_map.get(dataset.id) %}
-                {% if binding %}
-                <div class="flex items-center gap-2">
-                    <span class="text-xs text-green-600 bg-green-50 px-2 py-1 rounded">紐付け済み</span>
-                    <button
-                        hx-delete="/persona/{{ persona_id }}/dataset-bindings/{{ binding.id }}"
-                        hx-target="#dataset-binding-content"
-                        hx-swap="innerHTML"
-                        hx-confirm="この紐付けを解除しますか？"
-                        class="text-red-500 hover:text-red-700 text-sm"
-                    >解除</button>
-                    <button
-                        hx-get="/persona/{{ persona_id }}/dataset-bindings/{{ binding.id }}/preview"
-                        hx-target="#dataset-preview-modal-{{ binding.id }}"
-                        hx-swap="innerHTML"
-                        @click="showPreview = true"
-                        class="text-cyan-600 hover:text-cyan-800 text-sm font-medium"
-                    >プレビュー</button>
-                </div>
-                {% if binding.binding_keys %}
-                <div class="mt-2 text-xs text-gray-500">
-                    キー: {% for k, v in binding.binding_keys.items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
-                </div>
-                {% else %}
-                <div class="mt-2 text-xs text-amber-600">
-                    全行対象（キー指定なし）
-                </div>
-                {% endif %}
-                <!-- プレビューモーダル -->
-                <div x-show="showPreview" x-cloak class="fixed inset-0 z-50 flex items-center justify-center">
-                    <div class="fixed inset-0 bg-black/50" @click="showPreview = false"></div>
-                    <div class="relative bg-white rounded-lg shadow-xl p-6 max-w-4xl w-full mx-4 max-h-[80vh] flex flex-col">
-                        <div class="flex items-center justify-between mb-4">
-                            <h3 class="text-lg font-semibold">{{ dataset.name }} - データプレビュー</h3>
-                            <button @click="showPreview = false" class="text-gray-400 hover:text-gray-600">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                            </button>
-                        </div>
-                        <div id="dataset-preview-modal-{{ binding.id }}" class="overflow-auto flex-1">
-                            <div class="flex items-center justify-center py-8">
-                                <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-600"></div>
-                                <span class="ml-2 text-gray-500 text-sm">読み込み中...</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                {% else %}
-                <button
-                    @click="showModal = true"
-                    class="text-cyan-600 hover:text-cyan-800 text-sm font-medium"
-                >紐付ける</button>
-                {% endif %}
+                {{ dialog_open_button("dataset-binding-" ~ dataset.id, "紐付ける", classes="text-cyan-600 hover:text-cyan-800 text-sm font-medium") }}
             </div>
         </div>
-        
-        <!-- 紐付けモーダル -->
-        {% if not bindings_map.get(dataset.id) %}
-        <div x-show="showModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center">
-            <div class="fixed inset-0 bg-black/50" @click="showModal = false"></div>
-            <div class="relative bg-white rounded-lg shadow-xl p-6 max-w-md w-full mx-4">
-                <h3 class="text-lg font-semibold mb-4">{{ dataset.name }} を紐付け</h3>
+
+        <!-- Binding dialog (on a successful save the whole list is swapped, which closes it) -->
+        {% call dialog("dataset-binding-" ~ dataset.id, dataset.name ~ " を紐付け") %}
                 <p class="text-sm text-gray-600 mb-4">このペルソナがデータセットにアクセスする際のキー値を設定してください。</p>
-                
+
                 <form id="binding-form-{{ dataset.id }}" x-data="{ useKey: true }">
                     <div class="space-y-3 mb-4">
                         <label class="flex items-center gap-2 text-sm text-gray-700">
@@ -84,13 +84,13 @@
                             <span>キー列で絞り込む</span>
                         </label>
                         <div x-show="useKey" class="flex gap-2">
-                            <select name="key_name" class="flex-1 border rounded px-3 py-2 text-sm bg-white" :disabled="!useKey">
+                            <select name="key_name" aria-label="キー列" class="flex-1 border rounded px-3 py-2 text-sm bg-white" :disabled="!useKey">
                                 <option value="">キー列を選択</option>
                                 {% for col in dataset.columns %}
                                 <option value="{{ col.name }}">{{ col.name }} ({{ col.data_type }})</option>
                                 {% endfor %}
                             </select>
-                            <input type="text" name="key_value" placeholder="値 (例: 12345)" class="flex-1 border rounded px-3 py-2 text-sm" :disabled="!useKey">
+                            <input type="text" name="key_value" aria-label="キーの値" placeholder="値 (例: 12345)" class="flex-1 border rounded px-3 py-2 text-sm" :disabled="!useKey">
                         </div>
                         <div x-show="!useKey" x-cloak class="bg-amber-50 border border-amber-200 rounded p-3 text-sm text-amber-800">
                             データセットの全行がこのペルソナのデータとして読み込まれます。1ユーザー分のデータのみ含まれている場合に適しています。
@@ -98,22 +98,21 @@
                     </div>
                     <input type="hidden" name="dataset_id" value="{{ dataset.id }}">
                 </form>
-                
+
                 <div id="binding-error-{{ dataset.id }}"></div>
                 <div class="flex justify-end gap-2">
-                    <button type="button" @click="showModal = false" class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded">キャンセル</button>
-                    <button 
+                    <button type="button" data-dialog-close class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded">キャンセル</button>
+                    <button
                         type="button"
                         hx-post="/persona/{{ persona_id }}/dataset-bindings"
                         hx-target="#binding-error-{{ dataset.id }}"
                         hx-swap="innerHTML"
                         hx-include="#binding-form-{{ dataset.id }}"
+                        data-testid="dataset-binding-{{ dataset.id }}-submit"
                         class="px-4 py-2 bg-cyan-600 text-white rounded hover:bg-cyan-700"
                     >紐付ける</button>
                 </div>
-            </div>
-        </div>
-        {% endif %}
+        {% endcall %}
     </div>
     {% endfor %}
 </div>

@@ -1,0 +1,62 @@
+{#
+  List tabs. Switch between "mine", "shared with me", and "all" (admin).
+  Tabs are <a href="?tab=..."> so switching works through navigation even if htmx does not run.
+  ListTabs in app.js moves focus with the left/right arrows and switches on Enter / Space (manual activation).
+  Tab requests share one queue on the tablist (hx-sync replace), so a newly pressed tab aborts the previous request. This keeps a late, stale response from overwriting the list, the selected tab, and the URL.
+
+  The macro only renders the values it is given and makes no decisions. Mapping a member's tab=all to another tab is done by the Router through the value passed as active.
+
+  list_tabs arguments:
+    active   ... selected tab ("mine" / "shared" / "all")
+    counts   ... count per tab; None when unavailable (shown as "-")
+    show_all ... whether to show "all" (admin)
+    base_url ... list URL (for example "/persona/management"). Tabs link to base_url?tab=<key>
+    target   ... id of the list part to swap (list_tabpanel); the leading # is optional
+#}
+{% macro _count_text(count) -%}
+{{ "-" if count is none else count ~ " 件" }}
+{%- endmacro %}
+
+{% macro list_tabs(active, counts, show_all, base_url, target) -%}
+{%- set panel_id = target | replace("#", "") -%}
+{%- set TAB_LABELS = [("mine", "自分のもの"), ("shared", "共有されたもの"), ("all", "すべて")] -%}
+<div data-list-tabs data-testid="list-tabs" class="mb-4">
+    <div role="tablist" aria-label="一覧の切り替え" class="flex gap-6 border-b border-gray-200 overflow-x-auto">
+        {%- for key, label in TAB_LABELS if key != "all" or show_all %}
+        {%- set count = counts.get(key) %}
+        {%- set selected = key == active %}
+        <a role="tab" id="{{ panel_id }}-tab-{{ key }}" data-tab="{{ key }}" data-testid="list-tab-{{ key }}"
+           href="{{ base_url }}?tab={{ key }}" hx-get="{{ base_url }}?tab={{ key }}"
+           hx-target="#{{ panel_id }}" hx-swap="innerHTML" hx-push-url="true"
+           hx-sync="closest [role=tablist]:replace"
+           aria-controls="{{ panel_id }}" aria-selected="{{ 'true' if selected else 'false' }}"
+           tabindex="{{ '0' if selected else '-1' }}"
+           data-count-label="{{ label }} {{ _count_text(count) }}"
+           class="-mb-px whitespace-nowrap px-1 py-2 text-sm border-b-2 {{ 'border-blue-600 font-semibold text-gray-900' if selected else 'border-transparent text-gray-600 hover:text-gray-900' }}">
+            {{ label }}
+            {%- if count is none %} <span>-</span>
+            {%- else %} <span>{{ count }}</span><span class="sr-only"> 件</span>
+            {%- endif %}
+        </a>
+        {%- endfor %}
+    </div>
+    {# After switching, announces for example "mine, 12 items". The live region is rendered from page load. #}
+    <p data-list-tabs-status role="status" aria-live="polite" class="sr-only"></p>
+</div>
+{%- endmacro %}
+
+{#
+  List part of the tab. Holds the URL that listReload re-fetches (including the current tab) in data-reload-url.
+  Arguments:
+    id       ... id of the list part (same as the list_tabs target)
+    active   ... selected tab
+    base_url ... list URL (used for data-reload-url)
+#}
+{% macro list_tabpanel(id, active, base_url="") -%}
+<div id="{{ id }}" role="tabpanel" aria-labelledby="{{ id }}-tab-{{ active }}" data-list-tabpanel
+     data-reload-url="{{ base_url }}?tab={{ active }}" data-testid="{{ id }}">
+    {%- if caller %}
+    {{ caller() }}
+    {%- endif %}
+</div>
+{%- endmacro %}

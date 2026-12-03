@@ -262,11 +262,11 @@ export class McpGatewayStack extends Stack {
     api.deploymentStage.node.addDependency(docVersion);
 
     // --- Cognito (M2M authentication for AgentCore Gateway) ---
-    const isProd = parameter.envName === 'prod';
+    // RETAIN in all environments (DESTROY is forbidden in this project; this stack is not created from the Stage in v1.0.0)
     const userPool = new cognito.UserPool(this, 'UserPool', {
       userPoolName: `ai-persona-mcp-gw-${parameter.envName}`,
       signInCaseSensitive: false,
-      removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+      removalPolicy: RemovalPolicy.RETAIN,
     });
 
     const resourceServerIdentifier = `ai-persona-mcp-${parameter.envName}-${this.account}`;

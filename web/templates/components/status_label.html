@@ -1,0 +1,9 @@
+{#
+  Status display. Shows states such as "no read permission", "deleted", "no usage permission", "unknown owner", "not shared", and role names as text in brackets (〔〕) with a border.
+  Color is only text-gray-700 so meaning is not carried by color. It is plain text, so no ARIA role is added.
+  Arguments:
+    text ... text to show
+#}
+{% macro status_label(text) -%}
+<span data-status-label class="inline-flex items-center px-1.5 py-0.5 rounded border border-gray-400 text-xs text-gray-700">〔{{ text }}〕</span>
+{%- endmacro %}

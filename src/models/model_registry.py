@@ -1,8 +1,15 @@
-"""ペルソナ議論・インタビューで選択可能なAIモデルのレジストリ。
+"""Registry of AI models selectable for persona discussions and interviews.
 
-モデルによってStrandsのプロバイダクラス自体が異なる（BedrockModel経由のConverse呼び出しと、
-OpenAIResponsesModel経由のBedrock Mantle呼び出し）ため、model_idだけでなく呼び出し経路の情報を
-ここで一元管理する。標準ライブラリのみを使い他層に依存しない（architecture.md Models層規約）。
+The Strands provider class itself differs per model (a Converse call through
+BedrockModel, or an OpenAI Responses API call to bedrock-runtime through
+OpenAIResponsesModel), so the call-path information is managed here in one
+place together with model_id.
+Uses the standard library only and depends on no other layer (Models layer rule
+in architecture.md).
+
+For each inference scope (global / jp) it holds the table of selectable models
+and the default model IDs. It does not read config: callers (Manager, Service,
+Router) pass config.INFERENCE_SCOPE and config.AGENT_MODEL_ID.
 """
 
 from dataclasses import dataclass
@@ -10,116 +17,225 @@ from enum import Enum
 
 
 class ModelProvider(str, Enum):
-    """モデルの呼び出し経路。"""
+    """How a model is called."""
 
     BEDROCK = "bedrock"  # BedrockModel / Converse / SigV4
-    OPENAI_RESPONSES = (
-        "openai_responses"  # OpenAIResponsesModel / Mantle / bedrock_mantle_config
-    )
+    # OpenAIResponsesModel / Responses API on bedrock-runtime. GPT goes this way because
+    # Converse rejects document blocks for these models.
+    OPENAI_RESPONSES = "openai_responses"
+
+
+class InferenceScope(str, Enum):
+    """Scope inference may be sent to (CDK inferenceScope, env var INFERENCE_SCOPE)."""
+
+    GLOBAL = "global"
+    JP = "jp"
 
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """選択可能な1モデルの仕様。"""
+    """Spec of one selectable model."""
 
     model_id: str
     display_name: str
     provider: ModelProvider
-    requires_mantle: bool = False
-    # 能力メタデータ。Manager層の入力サイズ検証で実際に使う（保持のみではない）。
-    max_image_bytes: int | None = None
-    max_request_bytes: int | None = None
-    supports_pdf: bool = True
+    # Selectable only when the administrator allows it on the settings screen (GPT models)
+    requires_admin_opt_in: bool = False
+    # The scope it belongs to (one ID belongs to exactly one scope) and the key that links the same model across scopes
+    scope: InferenceScope = InferenceScope.GLOBAL
+    base_model: str = ""
+    # Exactly one per scope (same as agent_model_id in SCOPE_DEFAULTS)
+    is_default: bool = False
 
 
-# config への依存（循環）を避けるため文字列で持つ。config.AGENT_MODEL_ID と一致することを
-# tests/unit/test_model_registry.py で担保する。
-DEFAULT_MODEL_ID = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+@dataclass(frozen=True)
+class ScopeDefaults:
+    """The three default model IDs per scope (same values as SCOPE_DEFAULTS in cdk/lib/deployment-profile.ts)."""
 
-# Bedrock Mantle対応リージョン（GPT-5.6 Terra/Luna・Gemma 4 31B共通）。
-# デプロイ先（config.AWS_REGION）がこれに含まれない場合はMANTLE_FALLBACK_REGIONへ丸める。
-MANTLE_SUPPORTED_REGIONS: frozenset[str] = frozenset(
-    {"us-east-1", "us-east-2", "us-west-2"}
-)
-MANTLE_FALLBACK_REGION = "us-east-1"
+    bedrock_model_id: str  # Persona generation, insights, reports (BEDROCK_MODEL_ID)
+    agent_model_id: str  # Default for discussions and interviews (AGENT_MODEL_ID)
+    survey_model_id: str  # Survey answer generation (SURVEY_MODEL_ID)
 
-SUPPORTED_MODELS: dict[str, ModelSpec] = {
-    DEFAULT_MODEL_ID: ModelSpec(
-        model_id=DEFAULT_MODEL_ID,
-        display_name="Claude Haiku 4.5",
-        provider=ModelProvider.BEDROCK,
+
+# Surveys use Haiku 5.5 through Step Functions on-demand inference. The values
+# are pinned by both pytest and jest so they stay identical.
+SCOPE_DEFAULTS: dict[InferenceScope, ScopeDefaults] = {
+    InferenceScope.GLOBAL: ScopeDefaults(
+        bedrock_model_id="global.anthropic.claude-sonnet-5-5",
+        agent_model_id="global.anthropic.claude-haiku-5-5",
+        survey_model_id="global.anthropic.claude-haiku-5-5",
     ),
-    "global.anthropic.claude-sonnet-5": ModelSpec(
-        model_id="global.anthropic.claude-sonnet-5",
-        display_name="Claude Sonnet 5",
-        provider=ModelProvider.BEDROCK,
-    ),
-    "openai.gpt-5.6-terra": ModelSpec(
-        model_id="openai.gpt-5.6-terra",
-        display_name="GPT-5.6 Terra",
-        provider=ModelProvider.OPENAI_RESPONSES,
-        requires_mantle=True,
-    ),
-    "openai.gpt-5.6-luna": ModelSpec(
-        model_id="openai.gpt-5.6-luna",
-        display_name="GPT-5.6 Luna",
-        provider=ModelProvider.OPENAI_RESPONSES,
-        requires_mantle=True,
-    ),
-    "google.gemma-4-31b": ModelSpec(
-        model_id="google.gemma-4-31b",
-        display_name="Google Gemma 4 31B",
-        provider=ModelProvider.OPENAI_RESPONSES,
-        requires_mantle=True,
-        # AWS公式モデルカード実測: リクエストボディ合計（画像・動画含む）3.5MBが上限。
-        # 現行アプリの画像5MB/枚・合計32MB運用より厳しいため、Manager層の合計サイズ検証で使う。
-        max_request_bytes=int(3.5 * 1024 * 1024),
+    InferenceScope.JP: ScopeDefaults(
+        bedrock_model_id="jp.anthropic.claude-haiku-5-5",
+        agent_model_id="jp.anthropic.claude-haiku-5-5",
+        survey_model_id="jp.anthropic.claude-haiku-5-5",
     ),
 }
 
+_GLOBAL = InferenceScope.GLOBAL
+_JP = InferenceScope.JP
 
-def get_model_spec(model_id: str | None) -> ModelSpec:
-    """呼び出し経路の解決用。None/未知IDは既定モデルへ丸める。"""
-    if model_id is None:
-        return SUPPORTED_MODELS[DEFAULT_MODEL_ID]
-    return SUPPORTED_MODELS.get(model_id, SUPPORTED_MODELS[DEFAULT_MODEL_ID])
+# The table order is the settings screen order (the default comes first in each scope)
+_MODELS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        model_id="global.anthropic.claude-haiku-5-5",
+        display_name="Claude Haiku 5.5",
+        provider=ModelProvider.BEDROCK,
+        scope=_GLOBAL,
+        base_model="claude-haiku-5-5",
+        is_default=True,
+    ),
+    ModelSpec(
+        model_id="global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        display_name="Claude Haiku 4.5",
+        provider=ModelProvider.BEDROCK,
+        scope=_GLOBAL,
+        base_model="claude-haiku-4-5",
+    ),
+    ModelSpec(
+        model_id="global.anthropic.claude-sonnet-5-5",
+        display_name="Claude Sonnet 5.5",
+        provider=ModelProvider.BEDROCK,
+        scope=_GLOBAL,
+        base_model="claude-sonnet-5-5",
+    ),
+    # Kept so saved discussions and interviews that chose Sonnet 5 keep calling the same model
+    ModelSpec(
+        model_id="global.anthropic.claude-sonnet-5",
+        display_name="Claude Sonnet 5",
+        provider=ModelProvider.BEDROCK,
+        scope=_GLOBAL,
+        base_model="claude-sonnet-5",
+    ),
+    # GPT has no jp inference profile, so it is global only
+    ModelSpec(
+        model_id="global.openai.gpt-6.1-terra",
+        display_name="GPT-6.1 Terra",
+        provider=ModelProvider.OPENAI_RESPONSES,
+        requires_admin_opt_in=True,
+        scope=_GLOBAL,
+        base_model="gpt-6.1-terra",
+    ),
+    ModelSpec(
+        model_id="global.openai.gpt-6-luna",
+        display_name="GPT-6 Luna",
+        provider=ModelProvider.OPENAI_RESPONSES,
+        requires_admin_opt_in=True,
+        scope=_GLOBAL,
+        base_model="gpt-6-luna",
+    ),
+    # jp (domestic inference profiles; no GPT models)
+    ModelSpec(
+        model_id="jp.anthropic.claude-haiku-5-5",
+        display_name="Claude Haiku 5.5",
+        provider=ModelProvider.BEDROCK,
+        scope=_JP,
+        base_model="claude-haiku-5-5",
+        is_default=True,
+    ),
+    ModelSpec(
+        model_id="jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+        display_name="Claude Haiku 4.5",
+        provider=ModelProvider.BEDROCK,
+        scope=_JP,
+        base_model="claude-haiku-4-5",
+    ),
+)
+
+SUPPORTED_MODELS: dict[str, ModelSpec] = {spec.model_id: spec for spec in _MODELS}
 
 
-def is_supported(model_id: str) -> bool:
-    """バリデーション用の厳密判定。未知IDはFalse。"""
-    return model_id in SUPPORTED_MODELS
+def models_in_scope(scope: InferenceScope | str) -> list[ModelSpec]:
+    """The models of one scope in display order.
+
+    Raises:
+        ValueError: ``scope`` is not ``global`` or ``jp``.
+    """
+    target = InferenceScope(scope)
+    return [spec for spec in _MODELS if spec.scope == target]
 
 
-def list_selectable_models(enable_additional_models: bool) -> list[ModelSpec]:
-    """UI用。enable_additional_models=Falseのときrequires_mantleのモデルを除外する。
+def list_selectable_models(
+    enable_additional_models: bool, scope: InferenceScope | str
+) -> list[ModelSpec]:
+    """For the UI: return only the models of the scope, excluding requires_admin_opt_in models when not allowed.
 
-    configをimportしないため、呼び出し側（Manager/Router）が
-    config.ENABLE_ADDITIONAL_PERSONA_MODELSを渡す。
+    Does not import config or read the setting, so the caller (Manager) passes
+    whether the administrator allows GPT models and config.INFERENCE_SCOPE.
     """
     return [
         spec
-        for spec in SUPPORTED_MODELS.values()
-        if enable_additional_models or not spec.requires_mantle
+        for spec in models_in_scope(scope)
+        if enable_additional_models or not spec.requires_admin_opt_in
     ]
 
 
+def default_selectable_model_id(
+    models: list[ModelSpec], preferred_model_id: str
+) -> str:
+    """The model the setup screen selects first.
+
+    ``preferred_model_id`` (``config.AGENT_MODEL_ID``) when it is in ``models``, otherwise the
+    list's default (or its first model).
+    """
+    if any(spec.model_id == preferred_model_id for spec in models):
+        return preferred_model_id
+    defaults = [spec for spec in models if spec.is_default]
+    return (defaults or models)[0].model_id
+
+
+def resolve_model_spec(
+    model_id: str | None, scope: InferenceScope | str, default_model_id: str
+) -> ModelSpec:
+    """The spec of the model that is actually called for ``model_id``.
+
+    1. ``None`` or empty means ``default_model_id``.
+    2. A model of the current scope is itself.
+    3. ``default_model_id`` is used as is, even from another scope or outside the table.
+    4. A model of another scope is read as the same model (``base_model``) of this scope.
+    5. Anything else (no same model in this scope, unknown IDs) is ``default_model_id``.
+
+    Raises:
+        ValueError: ``scope`` is not ``global`` or ``jp``.
+    """
+    target_scope = InferenceScope(scope)
+    requested = model_id or default_model_id
+    spec = SUPPORTED_MODELS.get(requested)
+    if spec is not None and spec.scope == target_scope:
+        return spec
+    if requested == default_model_id:
+        return _default_spec(default_model_id, target_scope)
+    if spec is not None:
+        counterpart = _same_model_in_scope(spec.base_model, target_scope)
+        if counterpart is not None:
+            return counterpart
+    return _default_spec(default_model_id, target_scope)
+
+
+def _same_model_in_scope(base_model: str, scope: InferenceScope) -> ModelSpec | None:
+    for spec in _MODELS:
+        if spec.scope == scope and spec.base_model == base_model:
+            return spec
+    return None
+
+
+def _default_spec(default_model_id: str, scope: InferenceScope) -> ModelSpec:
+    """The environment's default model: its table spec, or a plain Bedrock spec."""
+    spec = SUPPORTED_MODELS.get(default_model_id)
+    if spec is not None:
+        return spec
+    return ModelSpec(
+        model_id=default_model_id,
+        display_name=default_model_id,
+        provider=ModelProvider.BEDROCK,
+        scope=scope,
+        base_model=default_model_id,
+    )
+
+
 def display_name_for(model_id: str | None) -> str:
-    """表示用。未知/Noneでも例外を投げず生の値へフォールバックする。"""
+    """For display. Never raises for unknown/None; falls back to the raw value."""
     if model_id is None:
-        return SUPPORTED_MODELS[DEFAULT_MODEL_ID].display_name
+        model_id = SCOPE_DEFAULTS[InferenceScope.GLOBAL].agent_model_id
     spec = SUPPORTED_MODELS.get(model_id)
     return spec.display_name if spec is not None else model_id
-
-
-def resolve_call_region(spec: ModelSpec, deploy_region: str) -> str:
-    """モデル呼び出しに使うリージョンを決定する。
-
-    BEDROCKモデル（Claude系）はクロスリージョン推論プロファイル経由なのでデプロイ先に
-    そのまま追従する。Mantle系（requires_mantle=True）はMantle対応リージョンが限られるため、
-    デプロイ先が非対応（例: 東京）ならMANTLE_FALLBACK_REGIONへ丸める。
-    """
-    if not spec.requires_mantle:
-        return deploy_region
-    if deploy_region in MANTLE_SUPPORTED_REGIONS:
-        return deploy_region
-    return MANTLE_FALLBACK_REGION

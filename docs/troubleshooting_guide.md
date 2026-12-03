@@ -2,6 +2,55 @@
 
 ## ユーザー向け（アプリケーション操作に起因する問題）
 
+### ログインと権限の問題
+
+#### 問題: ログイン後に「利用権限がまだありません」と表示される
+
+**原因:** ロール（`admin` または `member`）がまだ付いていません。
+
+**対処法:**
+1. 管理者にロールを付けてもらう（管理者の手順は [利用者・ロール・グループの管理](user_management.md#ロールを付ける)）
+2. ログアウトしてログインし直す
+
+#### 問題: 「ログインの有効期限が切れました」と表示される
+
+**原因:** 8 時間操作しなかったか、ログインから 7 日たちました。
+
+**対処法:** もう一度ログインしてください。
+
+#### 問題: ログインしようとすると 403 になる
+
+**原因:** 既定の構成（WAF が有効）では、同じ IP から短時間にログイン画面へのアクセスが集中しました。社内のネットワークなど、多くの人が同じ IP から使っていると起きることがあります。
+
+**対処法:** 数分待ってからやり直す。続くときは管理者に連絡する（管理者は [CDK デプロイガイドの「運用（管理者向け）」](../cdk/README.md#ログインできない403-が出ると言われたら) を参照）。
+
+#### 問題: 「試行回数が上限に達しました」と表示される（閉域構成）
+
+**原因:** パスワードを続けて間違えたため、しばらくログインできなくなっています。
+
+**対処法:** 時間をおいてからやり直す。パスワードを忘れた場合は、管理者に一時パスワードを設定してもらう（[閉域構成ガイドの「パスワードを忘れたとき」](closed_network.md#パスワードを忘れたとき)）。
+
+#### 問題: 共有されたはずのものが「共有されたもの」に出ない
+
+**対処法:**
+1. 画面を再読み込みする
+2. 共有先のグループに自分が所属しているか、管理者に確認する
+3. 所有者に、共有先の設定を確認してもらう
+
+それでも出ないときは、管理者が共有の索引を作り直します（[CDK デプロイガイドの「共有の索引の作り直し」](../cdk/README.md#共有の索引の作り直し)）。
+
+#### 問題: 編集・削除のボタンがない、または「この操作の権限がありません」と表示される
+
+**原因:** 共有されたものは、閲覧と利用だけができます。編集・削除・共有先の変更は、所有者と admin だけができます（[ユーザーガイドの「共有と権限」](user_guide.md#共有と権限)）。
+
+#### 問題: ナレッジベースやデータセットに「〔利用権限なし〕」と表示される
+
+**原因:** その資産の利用範囲に、自分のグループが入っていません。議論・インタビュー・アンケートでは使われません。
+
+**対処法:** 使う必要があれば、admin に利用範囲へグループを足してもらう（[ユーザーガイドの「8.5 組織資産の利用範囲」](user_guide.md#85-組織資産の利用範囲)）。
+
+---
+
 ### ファイルアップロードの問題
 
 #### 対応ファイル形式一覧
@@ -52,6 +101,21 @@ file --mime-type your_file.png
 3. パスワード保護されていないか確認
 4. テキストを含んでいるか確認（画像のみのPDFは非対応の場合あり）
 
+#### 問題: ファイルを添付して送ると 403 になる（ファイルによって起きる）
+
+**症状:**
+- インタビューで画像を添付して送ると「メッセージの送信中にエラーが発生しました: HTTP 403」と表示される
+- 議論の資料、ペルソナのアイコン、アンケートの画像など、ほかのアップロード画面でも同じファイルが送れない
+- 同じ画面でも、別のファイルなら送れる
+
+**原因:** 既定の構成（WAF が有効）では、送ったファイルの中身の一部が、WAF の攻撃検出（クロスサイトスクリプティングの検査）に攻撃と誤って判定されました。画像などのバイト列の並びによって偶然起きるもので、ファイルの大きさや形式とは関係しません。同じファイルを送り直しても、同じように 403 になります。
+
+**緩和策:** ファイルの中身（バイト列）を変えてから送り直してください。多くの場合、送れるようになります。
+1. 画像を少しだけ切り抜く、または縮小して保存し直す
+2. 別の形式（JPEG なら PNG、PNG なら JPEG）で保存し直す
+3. 画面に表示した画像のスクリーンショットを撮り、それを添付する
+4. それでも送れないときは、日時・画面・ファイルを添えて管理者に連絡する（管理者は「[ファイルの添付で 403 になると言われたら](#ファイルの添付で-403-になると言われたら)」を参照）
+
 ---
 
 ### インタビューモードの問題
@@ -59,7 +123,7 @@ file --mime-type your_file.png
 #### 問題: インタビューセッション作成エラー
 
 **症状:**
-- 「インタビューセッションの作成に失敗しました」エラー
+- 「インタビューセッションの作成中にエラーが発生しました」エラー
 
 **対処法:**
 1. 最低1体のペルソナが選択されているか確認
@@ -93,50 +157,53 @@ file --mime-type your_file.png
 1. テンプレート名が空白のみになっていないか確認
 2. 質問が1つ以上追加されているか確認
 3. 選択式質問の場合、選択肢が2つ以上あるか確認
-4. 画像は1枚まで添付可能
+4. 画像は3枚まで添付可能。画像の名前は空にできず、重複もできません
 
 #### 問題: 対象ペルソナ数のエラー
 
 **制限:**
-- 最小: 100人以上
+- 最小: 10人以上
 - 最大: 10,000人（画像付きの場合は1,000人まで）
 
 画像付きアンケートでペルソナ数を増やしたい場合は、画像を削除してください。
 
-なお最小100人は**入力欄の値だけでなく、フィルタ条件に実際に合致する人数**にも適用される。フィルタを絞りすぎて該当者が100人未満になった場合はアンケートを開始できない（バッチ推論の最小レコード数の制約）。「対象ペルソナをプレビュー」で該当人数を確認できる。
+なお最小10人は**入力欄の値だけでなく、フィルタ条件に実際に合致する人数**にも適用される。フィルタを絞りすぎて該当者が10人未満になった場合はアンケートを開始できない。「対象ペルソナをプレビュー」で該当人数を確認できる。
 
 #### 問題: 「条件に合致するペルソナが…人しかいません」と表示される
 
 **原因:**
-フィルタ条件が厳しすぎて、バッチ推論に必要な100人分のデータが集まらない。
+フィルタ条件が厳しすぎて、アンケートに必要な10人分のデータが集まらない。
 
 **対処法:**
 1. フィルタ条件を緩める（年齢範囲を広げる、職業キーワードを外す等）
 2. 「対象ペルソナをプレビュー」で該当人数を確認しながら調整する
-3. カスタムデータセットを使っている場合は、データ自体が100件以上あるか確認する
+3. カスタムデータセットを使っている場合は、データ自体が10件以上あるか確認する
 
 #### 問題: 「データ件数が…件しかありません」と表示される
 
 **原因:**
-データセット自体の件数がアンケート実行の最小件数（100件）に達していない。フィルタを指定していない状態でこのメッセージが出る場合、条件を緩めても解決しない。
+データセット自体の件数が最小件数に達していない。フィルタを指定していない状態でこのメッセージが出る場合、条件を緩めても解決しない。
 
 **発生する場面:**
-- CSVアップロード時（100件未満のデータセットは保存させない。保存できてしまうとアンケート実行時に必ず失敗するため）
-- 100件未満の既存データセットを選んでアンケートを開始したとき
+- CSVアップロード時（10件未満のデータセットは保存させない）
+- 10件未満の既存データセットを選んでアンケートを開始したとき
 
 **対処法:**
-- 100件以上のデータセットを選択する、またはデータを追加する
+- 必要な件数以上のデータセットを選択する、またはデータを追加する
 
-#### 問題: アンケートが「実行中」のまま完了しない
+#### 問題: アンケートが「待ち」「実行中」のまま完了しない
+
+アンケートは 1 件ずつ順番に実行する。前のアンケートが終わるまで、後のアンケートは「待ち」のまま待つ。
 
 **対処法:**
-1. バッチ推論は通常10分〜数時間かかります。ペルソナ数が多いほど時間がかかります
-2. 30分以上経っても完了しない場合は管理者に確認を依頼
+1. 1,000人で数分、10,000人で十数分が目安です（並列数の既定 64 のとき）。ペルソナ数が多いほど時間がかかります
+2. 実行は打ち切り時間（既定 2 時間）を過ぎるとエラーで終わります。それより長く「実行中」のままなら管理者に確認を依頼
 
 #### 問題: CSVダウンロードが失敗する
 
 **対処法:**
-1. 署名付きURLの有効期限は5分です。期限切れの場合はページをリロード
+1. ダウンロードのボタンを押し直す（押すたびにアプリが権限を確かめ、新しいダウンロードを始めます）
+2. 閉域構成で「ファイルが大きすぎるため表示できません」と出た場合は、CSV が 200 MiB を超えています。管理者に S3 からの取り出しを依頼する（[閉域構成ガイド](closed_network.md#大きなファイルのダウンロード)）
 
 #### 問題: カスタムCSVのアップロードが失敗する
 
@@ -145,7 +212,7 @@ file --mime-type your_file.png
    - UTF-8エンコーディング
    - ヘッダー行が存在すること
    - カンマ区切り
-2. ファイルサイズ: 最大100MB
+2. ファイルサイズ: 最大500MB
 3. 特殊文字やエスケープの確認
 ```bash
 head -5 your_file.csv
@@ -200,19 +267,30 @@ console.log(htmx.version);
 - 接続エラーが表示される
 
 **解決方法:**
-1. ブラウザがSSEに対応しているか確認
-```javascript
-console.log('SSE supported:', typeof EventSource !== 'undefined');
-```
-2. プロキシやファイアウォールがSSE接続をブロックしていないか確認
-3. ページをリロードして再試行
+1. ブラウザの開発者ツール（F12）の Network タブで、ストリーミングの要求を確認する。議論・レポート生成・インタビューの応答などは POST の応答で届くので、ステータスが 200、`Content-Type` が `text/event-stream` であること
+2. 403 で「要求を確認できなかったため処理できませんでした。…」が返っている場合は、下の「[要求を確認できなかったため処理できませんでした](#問題-要求を確認できなかったため処理できませんでしたと表示される)」を参照
+3. プロキシやファイアウォールがストリーミングの応答をブロック・バッファリングしていないか確認
+4. ページをリロードして再試行
 
 #### 問題: ストリーミング中に接続が切断される
 
+切断されても自動では再接続しません（再接続すると、議論やレポートの生成がもう一度始まってしまうため）。
+
 **対処法:**
 1. ネットワーク接続の安定性を確認
-2. ページをリロードして再試行
+2. ページをリロードし、結果が保存されているか確認してから、必要ならやり直す
 3. プロキシ経由の場合は管理者にタイムアウト設定の確認を依頼
+
+#### 問題: 「要求を確認できなかったため処理できませんでした」と表示される
+
+**症状:** 「要求を確認できなかったため処理できませんでした。画面を再読み込みしてからやり直してください」と表示される
+
+**原因:** 保存や生成などの変更を伴う要求が、アプリの画面から送られたものだと確認できなかったため、拒否しました（CSRF 対策）。古い画面を開いたままにしていた、ブラウザの拡張機能やプロキシが要求のヘッダーを外した、などで起きます。
+
+**対処法:**
+1. 画面を再読み込みしてからやり直す
+2. 続く場合は、ブラウザの拡張機能を止めるか、別のブラウザで試す
+3. それでも続く場合は管理者に連絡する（サーバーログに `auth.csrf_rejected` が要求のパスとともに出ています）
 
 ---
 
@@ -268,7 +346,6 @@ console.log('SSE supported:', typeof EventSource !== 'undefined');
 | ファイルサイズが制限を超えています。最大サイズ: …MB | サイズ上限超過 | ファイルサイズを削減、または添付数を減らす |
 | ファイルが空です。 | 内容が空のファイル | 内容のあるファイルを選択 |
 | ファイル内容が短すぎます。… | 分析に足る分量がない | より詳細な内容のファイルをアップロード |
-| テキストファイルとして読み取れません。… | 非対応エンコーディング | UTF-8 / Shift_JIS / EUC-JP のいずれかで保存 |
 | ファイル名に不正な文字が含まれています。 | パス区切り等を含むファイル名 | ファイル名を変更 |
 | ファイルの処理中にエラーが発生しました。… | 内部エラー（S3/DB等） | 時間をおいて再試行。詳細はサーバーログを参照 |
 
@@ -295,16 +372,16 @@ console.log('SSE supported:', typeof EventSource !== 'undefined');
 | ラウンド数は1以上で指定してください / 10以下で指定してください | ラウンド数が範囲外 | 1〜10で指定 |
 | ドキュメントの合計サイズが制限を超えています（最大32MB） | 添付合計が32MB超 | ファイルを減らすかサイズを削減 |
 | 選択されたモデルは利用できません。設定を確認してください | 未対応のmodel_id（フォーム改竄・古いUI等） | ページを再読み込みしてモデルを選び直す |
-| 選択されたモデルは現在無効化されています。管理者に設定の有効化を依頼してください | 追加ペルソナベースモデル（GPT-5.6 Terra/Luna、Gemma 4 31B）を選択したが管理者が未有効化 | Claude系モデルに変更するか、管理者に有効化を依頼 |
-| 選択したモデルの入力サイズ上限（最大…MB）を超えています。… | 選択モデル（Gemma 4 31B等）のリクエストサイズ上限を超過 | モデルを変更するか、添付ドキュメントを減らす |
+| 選択された GPT モデルは、いまは使えないように設定されています。… | GPT モデル（GPT-6.1 Terra/GPT-6 Luna）を選択したが、管理者がシステム設定の「GPT モデルを選べるようにする」を OFF にしている | Claude系モデルに変更するか、管理者に ON にするよう依頼 |
+| 選択されたモデルは、この環境では使う準備ができていません。… | 選んだモデルを動かす部品がこの環境に入っていない（管理者向け「[GPT モデルが「使う準備ができていません」になる](#問題-gpt-モデルが使う準備ができていませんになる)」） | 別のモデルを選ぶか、運用担当者に連絡 |
 | レポートは最大3件まで保存できます。不要なレポートを削除してください。 | 1議論あたりのレポート上限 | 既存レポートを削除してから保存 |
 | レポートが見つかりません | 削除済み等でレポート不在 | 一覧を再読み込み |
 | 議論の処理中にエラーが発生しました。… | 内部エラー | 時間をおいて再試行。詳細はサーバーログを参照 |
 | 議論エージェントの準備に失敗しました。… | エージェント初期化の失敗 | 時間をおいて再試行。詳細はサーバーログを参照 |
 
 > 上記のモデル関連エラーはインタビューモードでも文言に「インタビュー」が付いた同義の
-> エラーが表示される（例:「選択したモデルは現在インタビューでのPDF等のドキュメント
-> 添付に対応していません」）。原因・対処法は議論モードと同じ。
+> エラーが表示される（例:「選択されたモデルはインタビューで利用できません。設定を確認して
+> ください」）。原因・対処法は議論モードと同じ。
 
 #### マスアンケート関連
 
@@ -313,18 +390,22 @@ console.log('SSE supported:', typeof EventSource !== 'undefined');
 | テンプレート名は空白のみでは登録できません | テンプレート名が空白 | 有効な名前を入力 |
 | 質問が1つも含まれていません | 質問未追加 | 質問を1つ以上追加 |
 | 選択式質問「…」には2つ以上の選択肢が必要です | 選択肢不足 | 選択肢を2つ以上追加 |
-| 対象ペルソナ数は100以上で指定してください | ペルソナ数が100未満 | 100以上を指定 |
-| 条件に合致するペルソナが…人しかいません。… | **フィルタ適用後**の該当者が100人未満 | フィルタ条件を緩める。プレビューで人数を確認 |
-| データ件数が…件しかありません。… | **データセット自体**が100件未満（フィルタでは解決しない） | 100件以上のデータセットを選択、またはデータを追加 |
+| 対象ペルソナ数は10以上で指定してください | ペルソナ数が10未満 | 10以上を指定 |
+| 条件に合致するペルソナが…人しかいません。… | **フィルタ適用後**の該当者が10人未満 | フィルタ条件を緩める。プレビューで人数を確認 |
+| データ件数が…件しかありません。… | **データセット自体**が下限未満（アンケート・CSVアップロードとも10件。フィルタでは解決しない） | 下限以上のデータセットを選択、またはデータを追加 |
 | CSVファイルを読み取れませんでした。… | CSVの形式・エンコーディング不正 | UTF-8、カンマ区切り、ヘッダー行ありで保存 |
 | CSVにデータ行がありません。 | ヘッダーのみのCSV | データ行を含むCSVを使用 |
 | テキスト型のカラムが見つかりません。… | ペルソナ概要に使える列がない | マッピング画面で該当カラムを指定 |
-| バッチ推論の実行に失敗しました。… | Bedrockバッチジョブの失敗 | 時間をおいて再試行。詳細はサーバーログを参照 |
-| バッチ推論が制限時間内に完了しませんでした。… | ジョブが5時間以内に完了しなかった | 対象ペルソナ数を減らして再試行 |
-| バッチ推論の実行設定が完了していません。… | `BEDROCK_BATCH_ROLE_ARN` 未設定 | 管理者向け「[アンケート実行がエラーになる](#問題-アンケート実行がエラーになる)」を参照 |
+| 回答の生成に失敗しました。… | Step Functions の実行が失敗・中止で終わった | 時間をおいてアンケートを作り直す。詳細はサーバーログを参照 |
+| 回答の生成が制限時間内に終わりませんでした。… | 実行が打ち切り時間（既定 2 時間）を超えた | 対象ペルソナ数を減らすか、時間をおいて作り直す |
+| …件中…件の回答を取得できなかったため、… | 取れなかった回答が 5% を超えた（または全員分取れなかった） | 時間をおいて作り直す。続く場合は管理者がスロットリングを確認 |
+| この環境ではアンケートを実行できません。… | 実行基盤の設定（`SURVEY_STATE_MACHINE_ARN` など）がない | 管理者向け「[アンケート実行がエラーになる](#問題-アンケート実行がエラーになる)」を参照 |
+| アンケートの実行基盤を利用できないため、… | 実行の開始・結果の読み取りが権限・設定の誤りで 30 分以上続けて失敗した | 管理者向け「[アンケート実行がエラーになる](#問題-アンケート実行がエラーになる)」を参照 |
+| システムの切り替えでアンケートの実行が中断されました。… | バッチ推論の時代に実行中だったアンケート | アンケートを作り直す |
 | 対象ペルソナ数は10000人までです | ペルソナ数が上限超過 | 10000以下を指定（画像付きの場合は1000まで） |
 | 画像付きアンケートの場合、対象ペルソナ数は1000人までです | 画像付きで1000人超過 | 1000以下に減らすか画像を削除 |
-| 画像は1枚まで添付できます | テンプレート画像数超過 | 画像を1枚に減らす |
+| 画像は3枚まで添付できます | テンプレート画像数超過 | 画像を3枚以下に減らす |
+| 画像の名前が重複しています。… | 同じ名前の画像が複数ある | 画像ごとに違う名前を付ける |
 | アンケートが見つかりません | 削除済み等でアンケート不在 | 一覧から選び直す |
 | アンケート結果がまだ生成されていません | 実行が完了していない | 実行完了まで待つ |
 | 抽出件数が少なすぎます（…件）。… | セグメント抽出の下限未満 | 抽出条件を緩める |
@@ -342,7 +423,24 @@ console.log('SSE supported:', typeof EventSource !== 'undefined');
 | 記憶サービスへの接続に失敗しました。 | AgentCore Memory への接続エラー | 時間をおいて再試行。詳細はサーバーログを参照 |
 | ネットワーク接続エラーが発生しました。… | 通信エラー | 接続を確認して再試行 |
 
----
+#### 高度な生成（ベータ）関連
+
+データの直し方や指示の見直しなど、利用者側の対処は [高度な生成ガイドの「6. トラブルシューティング」](advanced_generation_guide.md#6-トラブルシューティング) を参照。
+
+| エラーメッセージ | 原因 | 対処法 |
+|---|---|---|
+| 高度な生成（ベータ）は今は使えません | この環境で使えない、または管理者が自分に公開していない | 管理者に確認する（管理者向け「[高度な生成（ベータ）](#高度な生成ベータ)」） |
+| 高度な生成が混み合っています。… | 同時に動かせる生成の数がいっぱい | しばらく待ってから再試行 |
+| このファイルは使えません。… / ファイルの中身が拡張子と合いません。… | 対応していない形式、または中身と拡張子が合わない | CSV・TSV か、PDF・Word（.docx）・テキスト（.txt・.md）で保存し直す |
+| 上げられません: 1 ファイル …MB までです。… / 上げたまま持てるのは … ファイルまでです | ファイルの大きさ・数が上限を超えた | ファイルを分ける、不要なファイルを消す |
+| 1 行目に空の列名があります。… / 1 行目に同じ列名が 2 つ以上あります。… / 文字コードを判定できませんでした。… / CSV として読めませんでした。… | 表として読めない | メッセージのとおりに保存し直す |
+| パスワード付きのファイルか、古い Word の形式のため読めません。… / 文字を取り出せない文書がありました。… | 文書から文字を取り出せない | パスワードを外す、.docx で保存し直す、そのファイルを外す |
+| データの行数が少なく、ペルソナを分けられません。… | 読めた行数が生成数 × 10 に満たない | 人数を減らす、行数の多いファイルを使う |
+| データから層を見つけられませんでした。… / 分析の結果を確かめられませんでした。… | 指示やデータから層を作れなかった | 指示を変える、ペルソナの数を減らす |
+| 分析の処理に一時的に失敗しました。… | 分析の実行環境に届かなかった | 時間をおいて再試行。続く場合は管理者に連絡 |
+| 生成に時間がかかりすぎたため止めました。… | 制限時間を超えた | 時間をおいて再試行。ファイルや人数を減らす |
+| 生成の処理が途中で止まりました。… | 実行中の処理が途中で止まった | もう一度始める |
+
 ---
 
 ## 管理者向け（AWS環境・インフラ設定に起因する問題）
@@ -375,10 +473,11 @@ ERROR: [Errno 48] Address already in use
 ```
 
 **解決方法:**
-1. 別のポートで起動
+1. 別のポートで起動（`run_htmx.py` はポート 8000 固定のため、uvicorn を直接使う。`.env` は `--env-file` で読ませる）
 ```bash
-uv run uvicorn web.main:app --reload --port 8001
+APP_BASE_URL=http://localhost:8001 uv run uvicorn web.main:app --env-file .env --reload --port 8001
 ```
+   - `APP_BASE_URL` はアプリ自身の URL で、ログアウトなどのフォームの送信元の確認に使う。ポートを変えたら合わせる
 
 2. 使用中のプロセスを確認して終了
 ```bash
@@ -444,12 +543,28 @@ echo $AWS_ACCESS_KEY_ID
 
 3. IAM権限の確認
    - 必要な権限: `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`
-   - バッチ推論使用時: `bedrock:CreateModelInvocationJob`, `bedrock:GetModelInvocationJob`
-   - 追加ペルソナベースモデル（GPT-5.6 Terra/Luna、Gemma 4 31B）使用時:
-     `bedrock-mantle:CreateInference`, `bedrock-mantle:CallWithBearerToken`
-     （`ENABLE_ADDITIONAL_PERSONA_MODELS=true` / CDKパラメータ `enableAdditionalPersonaModels: true`
-     の場合のみ必要。既存のAWS認証情報から短期Bearerトークンを生成して呼び出すため、
-     長期APIキーの発行は不要）
+   - マスアンケートは Step Functions のステートマシンのロールが `bedrock:InvokeModel` を呼ぶ。
+     アプリには `states:StartExecution`・`states:DescribeExecution`・`states:StopExecution` が要る
+   - GPT モデル（GPT-6.1 Terra/GPT-6 Luna）使用時: 既定の project
+     （`arn:aws:bedrock:<リージョン>:<アカウント>:project/default`）への `bedrock:InvokeModel`・
+     `bedrock:InvokeModelWithResponseStream` と `bedrock:CallWithBearerToken`
+     （`ENABLE_ADDITIONAL_PERSONA_MODELS=true` の場合のみ必要。CDK は公開の構成で推論の範囲が
+     `global` のときに自動で付ける。既存のAWS認証情報から短期Bearerトークンを生成して
+     bedrock-runtime の Responses API を呼ぶため、長期APIキーの発行は不要）
+
+#### 問題: GPT モデルが「使う準備ができていません」になる
+
+**症状:** 議論・インタビューで GPT モデルを選ぶと「選択されたモデルは、この環境では使う準備ができていません。…」（インタビューでは「インタビューで選択されたモデルは、…」）と表示される。ログに `strands-agents[openai] extra is not installed` が出る。
+
+**原因:** GPT モデルを動かす OpenAI SDK（`strands-agents[openai]` の追加分）がアプリの環境に入っていません。管理者のシステム設定の「GPT モデルを選べるようにする」の ON/OFF では直りません（OFF のときは「いまは使えないように設定されています」と別の文言になります）。
+
+**解決方法:**
+1. ローカルでは依存関係を入れ直す
+```bash
+uv sync
+uv run python -c "import openai; print(openai.__version__)"
+```
+2. 独自にビルドしたコンテナイメージでは、`pyproject.toml` の依存関係がすべて入っているか確認してビルドし直す
 
 #### 問題: Bedrock APIレート制限
 
@@ -469,9 +584,9 @@ Rate limit exceeded
 
 #### 問題: DynamoDBテーブルが見つからない
 
-**症状:**
+**症状:** ログに次のような警告が出て、画面にはデータベースのエラーが表示される。
 ```
-DatabaseError: Required DynamoDB tables not found
+get_item on personas failed: ResourceNotFoundException
 ```
 
 **解決方法:**
@@ -487,23 +602,23 @@ echo $DYNAMODB_REGION
 echo $DYNAMODB_TABLE_PREFIX
 ```
 
-3. テーブルの存在確認
+3. テーブルの存在確認（アプリが使うテーブル名は次の「[データベース接続エラー](#問題-データベース接続エラー)」の手順 1 で表示できる。CDK でデプロイした環境では `PERSONAS_TABLE_NAME` などテーブルごとの名前が渡され、`DYNAMODB_TABLE_PREFIX` から作る名前（`<プレフィックス>_Personas` など）は、それがないローカルだけで使う）
 ```bash
-aws dynamodb list-tables --region $DYNAMODB_REGION | grep $DYNAMODB_TABLE_PREFIX
+aws dynamodb list-tables --region $DYNAMODB_REGION
 ```
 
 #### 問題: データベース接続エラー
 
 **解決方法:**
-1. 健全性チェックとDB情報の確認
+1. アプリが使うテーブル名を表示し、それぞれの状態を確認
 ```bash
 uv run python -c "
-from src.services.service_factory import service_factory
-import json
-db = service_factory.get_database_service()
-print('健全性:', db.check_database_health())
-print(json.dumps(db.get_database_info(), indent=2, ensure_ascii=False))
+from src.config import TABLE_NAME_SETTINGS, config
+for kind in TABLE_NAME_SETTINGS:
+    print(config.table_name(kind))
 "
+aws dynamodb describe-table --table-name <表示されたテーブル名> \
+  --region $DYNAMODB_REGION --query Table.TableStatus
 ```
 
 2. 環境変数の確認
@@ -514,9 +629,10 @@ cat .env | grep DYNAMODB
 #### 問題: データベース検索が遅い
 
 **解決方法:**
-1. DynamoDBのキャパシティモードを確認
+1. DynamoDBのキャパシティモードを確認（テーブル名は「[データベース接続エラー](#問題-データベース接続エラー)」の手順 1 で表示したもの）
 ```bash
-aws dynamodb describe-table --table-name ${DYNAMODB_TABLE_PREFIX}_Discussions --region $DYNAMODB_REGION
+aws dynamodb describe-table --table-name <表示されたテーブル名> --region $DYNAMODB_REGION \
+  --query Table.BillingModeSummary
 ```
 
 2. 必要に応じてオンデマンドモードへの切り替えを検討
@@ -543,67 +659,50 @@ aws s3 ls s3://$S3_BUCKET_NAME/
 
 4. `AWS_REGION`がS3バケットのリージョンと一致しているか確認
 
-#### 問題: アップロードディレクトリが存在しない（ローカル使用時）
-
-**症状:**
-```
-FileNotFoundError: uploads directory not found
-```
-
-**解決方法:**
-```bash
-mkdir -p uploads
-chmod 755 uploads
-```
-
 ---
 
-### マスアンケート（バッチ推論）
+### マスアンケート（Step Functions）
+
+アンケートは Web タスクの中の進行役が、待ちのアンケートを 1 件ずつ Step Functions のステートマシン
+（Distributed Map）へ渡して実行する。ペルソナごとの推論（`bedrock:InvokeModel`）を呼ぶのは
+Step Functions のサービス自身で、アプリは開始・確認・停止だけを行う。
 
 #### 問題: アンケート実行がエラーになる
 
 **症状:**
 - ステータスが「エラー」になる
-- 「バッチ推論の実行に失敗しました」エラー
+- 「この環境ではアンケートを実行できません」「アンケートの実行基盤を利用できない」エラー
 
 **対処法:**
-1. IAMロールの確認
+1. 実行基盤の設定の確認（CDK でデプロイした環境ではタスクに渡っている）
 ```bash
-echo $BEDROCK_BATCH_ROLE_ARN
+echo $SURVEY_STATE_MACHINE_ARN
+echo $SURVEY_RUN_LEASE_TABLE_NAME
 ```
-   - 未設定の場合はロールを作成:
-   ```bash
-   uv run python scripts/create_bedrock_batch_role.py --bucket-name $S3_BUCKET_NAME
-   ```
+   - 手元では空のままが既定で、アンケートは実行しない
 
-2. S3バケットの確認
+2. ステートマシンの実行の確認（実行の名前はアンケートの ID）
 ```bash
-echo $S3_BUCKET_NAME
-aws s3 ls s3://$S3_BUCKET_NAME/
+aws stepfunctions list-executions --state-machine-arn $SURVEY_STATE_MACHINE_ARN --max-results 5
+aws stepfunctions describe-execution --execution-arn <execution-arn>
 ```
 
 3. ペルソナ数の確認
-   - 最低100人以上が必要（Bedrock Batch Inferenceの制約）
+   - 最低10人以上が必要
    - 画像付きの場合は最大1000人、画像なしの場合は最大10000人
 
 4. モデルアクセスの確認
-   - バッチ推論用モデル（デフォルト: Claude Haiku）へのアクセス権限があるか確認
-   - Bedrockコンソールの「モデルアクセス」で有効化されているか確認
+   - アンケートのモデル（既定: Claude Haiku 5.5、`SURVEY_MODEL_ID`）が使えるか確認
 
-#### 問題: アンケートが「実行中」のまま完了しない
+#### 問題: アンケートが「待ち」「実行中」のまま完了しない
 
 **対処法:**
-1. AWSコンソールでバッチ推論ジョブのステータスを確認
-```bash
-aws bedrock list-model-invocation-jobs --region $AWS_REGION --sort-by CreationTime --sort-order Descending --max-results 5
-```
-
-2. ジョブの詳細確認
-```bash
-aws bedrock get-model-invocation-job --job-identifier <job-arn> --region $AWS_REGION
-```
-
-3. ジョブが `Failed` の場合は出力先S3パスのエラーログを確認
+1. サーバーログで進行役のイベントを確認する（`survey.run_started`・`survey.run_completed`・
+   `survey.runner_waiting`・`survey.runner_round_failed`・`survey.runner_lease_lost`）
+2. 「待ち」のままなら、前のアンケートが実行中か、進行役が動いていない（`SURVEY_STATE_MACHINE_ARN` が空、
+   または担当の記録を取れていない）
+3. 「実行中」のままなら、上の `describe-execution` で実行の状態を確認する。打ち切り時間（既定 2 時間）を
+   過ぎると Step Functions が実行を止め、アプリはエラーにする
 
 #### 問題: ペルソナデータセットの読み込みが遅い
 
@@ -622,24 +721,20 @@ uv run python -c "import duckdb; import polars; print('OK')"
 
 #### 問題: 長期記憶が動作しない
 
+アプリは起動するときに AgentCore Memory の設定を読み込みます。読み込めないと、長期記憶を無効にして起動します。
+
 **対処法:**
-1. 環境変数の確認
-```bash
-echo $ENABLE_LONG_TERM_MEMORY    # true であること
-echo $AGENTCORE_MEMORY_ID
-echo $AGENTCORE_MEMORY_REGION
-echo $SUMMARY_MEMORY_STRATEGY_ID
-echo $SEMANTIC_MEMORY_STRATEGY_ID
-```
+1. アプリのログで、起動時のメッセージを確認する
+   - `AgentCore Memory strategies resolved` が出ていれば、読み込めています
+   - `AgentCore Memory strategy lookup failed (...); long-term memory is disabled` が出ていれば、読み込めずに無効になっています。括弧の中の例外名（`AccessDeniedException` など）で原因を調べます
+2. Memory の ID を確認する。AWS では Data スタックの出力 `AgentCoreMemoryId` にあります
 
-2. AgentCore Memoryリソースが作成済みか確認
-```bash
-# CDK出力からMemory IDを取得
-cd cdk && npx cdk outputs AgentcoreMemoryStack
-```
+   ```bash
+   aws cloudformation describe-stacks --stack-name AIPersonaDev-Data --region ap-northeast-1 \
+     --query "Stacks[0].Outputs[?OutputKey=='AgentCoreMemoryId'].OutputValue" --output text
+   ```
 
-3. IAMロールにAgentCore Memoryへのアクセス権限があるか確認
-   - 必要な権限: `bedrock:InvokeAgent`（AgentCore Memory API）
+3. ローカルでは `.env` の `ENABLE_LONG_TERM_MEMORY=true`、`AGENTCORE_MEMORY_ID`、`AGENTCORE_MEMORY_REGION` を確認する
 
 ---
 
@@ -648,16 +743,18 @@ cd cdk && npx cdk outputs AgentcoreMemoryStack
 #### 問題: データ分析エージェントの接続テストが失敗する
 
 **対処法:**
-1. 環境変数の確認
+1. 接続設定の確認（設定画面の「データ分析エージェント」、または環境変数）
 ```bash
+echo $ENABLE_DATA_AGENT
 echo $DATA_AGENT_RUNTIME_ARN
-echo $DATA_AGENT_ALIAS_ID
+echo $DATA_AGENT_REGION
 ```
+   - 閉域構成では `DATA_AGENT_ALLOWED=false` で、「この環境ではデータ分析エージェントを使えません。」となり有効にできない
 
 2. 連携先の [sample-text2sql-agent](https://github.com/aws-samples/sample-text2sql-agent) がデプロイ済みであること
-3. IAMロールにBedrockエージェント呼び出し権限があるか確認
-   - 必要な権限: `bedrock:InvokeAgent`
-4. ARNのリージョンとアカウントIDが正しいか確認
+3. タスクロールに AgentCore Runtime の呼び出し権限があるか確認
+   - 必要な権限: `bedrock-agentcore:InvokeAgentRuntime`
+4. ARNのリージョン（`DATA_AGENT_REGION` と一致すること）とアカウントIDが正しいか確認
 
 詳細は [データ分析エージェント連携ガイド](data_agent_integration.md) を参照。
 
@@ -677,12 +774,40 @@ echo $DATA_AGENT_ALIAS_ID
 
 **対処法:**
 1. CSVファイル形式: UTF-8、ヘッダー行あり、カンマ区切り
-2. ファイルサイズ: 最大100MB
+2. ファイルサイズ: 最大10MB
 3. エンコーディングの変換
 ```bash
 file -i your_file.csv
 iconv -f SHIFT_JIS -t UTF-8 your_file.csv > your_file_utf8.csv
 ```
+
+---
+
+### 高度な生成（ベータ）
+
+利用者側の対処（データ・指示の直し方）は [高度な生成ガイドの「6. トラブルシューティング」](advanced_generation_guide.md#6-トラブルシューティング)、公開範囲の設定は [ユーザーガイドの「8.6 高度な生成（ベータ）の設定」](user_guide.md#86-高度な生成ベータの設定) を参照。
+
+#### 問題: 高度な生成のタブが出ない・「高度な生成（ベータ）は今は使えません」と表示される
+
+次のすべてを満たすときだけ使えます。
+
+1. `ENABLE_ADVANCED_GENERATION` が `true`（既定は `true`。閉域構成では `false` で、使えない）
+2. `CODE_INTERPRETER_ID`（分析を実行する AgentCore Code Interpreter）が空でない。CDK でデプロイした公開の構成では自動で渡る
+3. 利用者のロールが AI を実行できる
+4. 管理者がシステム設定で利用者に公開している（管理者だけ／全員／選んだグループ）。何も設定していないときと、設定を読み込めないときは管理者だけ
+
+設定は `APP_SETTINGS_TABLE_NAME` のテーブルに、元ファイルと生成は `SOURCE_FILES_TABLE_NAME`・`ADVANCED_GENERATIONS_TABLE_NAME` のテーブルに保存します。CDK でデプロイした環境ではタスクに渡り、ないローカルでは `DYNAMODB_TABLE_PREFIX` から作る名前を使います。
+
+#### エラー別の原因
+
+| エラーメッセージ | 原因 | 対処法 |
+|---|---|---|
+| 高度な生成が混み合っています。… | 1 つのタスクで同時に動かせる生成の数（`ADVANCED_GENERATION_MAX_CONCURRENT`、既定 3）がいっぱい | 待ってもらう。常態化するなら値を上げるかタスクを増やす |
+| 分析の処理に一時的に失敗しました。… | Code Interpreter のセッションの開始・実行に失敗した | サーバーログで例外を確認。タスクロールの `bedrock-agentcore:StartCodeInterpreterSession`・`InvokeCodeInterpreter`・`StopCodeInterpreterSession` と `CODE_INTERPRETER_ID` を確認 |
+| 生成に時間がかかりすぎたため止めました。… | 生成が制限時間（`ADVANCED_GENERATION_TIMEOUT_SECONDS`、既定 60 分）を超えた | ファイル・人数を減らしてもらう |
+| 生成の処理が途中で止まりました。… | 実行中の生成の更新が 5 分以上止まった（デプロイやタスクの停止で処理が途切れた等） | もう一度始めてもらう。続くならタスクの停止理由（ECS のイベント）を確認 |
+| データの行数が少なく、… / データから層を見つけられませんでした。… / 分析の結果を確かめられませんでした。… | データ・指示に起因する | 利用者側の対処（上記ガイド）を案内 |
+| 上げられません: … / このファイルは使えません。… などアップロード・文書の読み取り | ファイルに起因する | 利用者側の対処（上記ガイド）を案内 |
 
 ---
 
@@ -703,8 +828,43 @@ proxy_buffering off;
 
 3. デバッグログで確認
 ```bash
-uv run uvicorn web.main:app --reload --log-level debug
+uv run uvicorn web.main:app --env-file .env --reload --log-level debug
 ```
+
+---
+
+### WAF
+
+#### ファイルの添付で 403 になると言われたら
+
+**原因:** WAF の共通ルール（`AWSManagedRulesCommonRuleSet`）のうち、リクエスト本文の XSS を検査する `CrossSiteScripting_BODY` が、アップロードされたファイルのバイト列を攻撃と誤って判定し、ブロックしています。本文の先頭（CloudFront では既定で 16 KB）を検査するため、画像などのバイナリが偶然 XSS に似た並びを含むと起きます。アプリには届いていないので、アプリのログには残りません。
+
+**確認方法:**
+1. 利用者のブラウザの開発者ツール（Network タブ）で、403 の応答本文を見る。`403 ERROR` / `Generated by cloudfront` の HTML なら WAF のブロック、`error_code` を含む JSON ならアプリの 403
+2. us-east-1 の WAF のコンソールで WebACL `ai-persona-v1-waf-<env>` の「Sampled requests」を開き、`AWS#AWSManagedRulesCommonRuleSet#CrossSiteScripting_BODY` が `BLOCK` になった要求を探す。サンプルは 3 時間しか残らないため、古いときは利用者に同じファイルで送り直してもらう
+
+   ```bash
+   ACL_ARN=$(aws wafv2 list-web-acls --scope CLOUDFRONT --region us-east-1 \
+     --query "WebACLs[?starts_with(Name,'ai-persona-v1-waf')].ARN | [0]" --output text)
+   aws wafv2 get-sampled-requests --web-acl-arn "$ACL_ARN" --scope CLOUDFRONT --region us-east-1 \
+     --rule-metric-name AWSManagedRulesCommonRuleSet --max-items 100 \
+     --time-window StartTime=$(date -u -d '-3 hours' +%s),EndTime=$(date -u +%s) \
+     --query "SampledRequests[?Action=='BLOCK'].[Timestamp,RuleNameWithinRuleGroup,Request.Method,Request.URI]" \
+     --output table
+   ```
+
+**対処法:** 利用者に、ファイルの中身を変えてから送り直してもらう（「[ファイルを添付して送ると 403 になる](#問題-ファイルを添付して送ると-403-になるファイルによって起きる)」の緩和策）。
+
+このルールは、アップロードの URL でも外していません。外すと、その URL では本文に XSS を含む攻撃も WAF を通るためです。誤判定はファイルによって偶然起きるもので、ファイルを変えれば避けられるため、検査を残すほうを選んでいます。対象になりうる URL は、ファイルを受け付ける次の画面です。
+
+| 画面 | URL |
+|---|---|
+| インタビューの送信（添付つき） | `/interview/{id}/message`、`/interview/{id}/message/stream` |
+| 議論の資料 | `/discussion/upload-document` |
+| ペルソナ生成の元ファイル | `/persona/generate` |
+| ペルソナのアイコン・知識ファイル | `/persona/{id}/avatar`、`/persona/{id}/memories/upload-preview` |
+| データセットの CSV | `/settings/datasets`、`/settings/datasets/analyze` |
+| アンケートの独自データ・テンプレート画像 | `/survey/persona-data/upload-custom`、`/survey/templates/upload-image` |
 
 ---
 
@@ -714,19 +874,20 @@ uv run uvicorn web.main:app --reload --log-level debug
 
 | エラーメッセージ | 原因 | 対処法 |
 |---|---|---|
-| データの保存に失敗しました | DB接続エラー | DynamoDB接続確認 |
-| データの取得に失敗しました | 権限不足 | IAM権限確認 |
-| Required DynamoDB tables not found | テーブル未作成 | CDKデプロイを確認 |
+| データベース処理中にエラーが発生しました | DB接続エラー・権限不足 | DynamoDB接続とIAM権限を確認。詳細はサーバーログを参照 |
+| （ログ）`... failed: ResourceNotFoundException` | テーブル未作成・テーブル名の誤り | [DynamoDBテーブルが見つからない](#問題-dynamodbテーブルが見つからない) を参照 |
 
-#### バッチ推論関連
+#### アンケートの実行関連
 
-画面には運用者向けの詳細（環境変数名・S3パス・ロールARN・Bedrockの例外文）を出さない。以下は**サーバーログ**に出る技術メッセージなので、調査時はログを検索する。
+画面には運用者向けの詳細（環境変数名・S3パス・実行のARN・AWSの例外文）を出さない。以下は**サーバーログ**に出るイベントなので、調査時はログを検索する。
 
-| ログ上のメッセージ | 画面表示 | 原因 | 対処法 |
+| ログのイベント | 画面表示 | 原因 | 対処法 |
 |---|---|---|---|
-| `BEDROCK_BATCH_ROLE_ARN is not configured` | バッチ推論の実行設定が完了していません。… | IAMロール未設定 | 環境変数にロールARNを設定 |
-| `Batch job ended as Failed: …` | バッチ推論の実行に失敗しました。… | Bedrock側のジョブ検証・実行失敗 | ログの `message` を確認。IAMロール・S3権限・最小レコード数（100）を確認 |
-| `batch job did not finish within …s` | バッチ推論が制限時間内に完了しませんでした。… | ポーリング上限（5時間）超過 | 対象ペルソナ数を減らす |
+| （作成時に拒否） | この環境ではアンケートを実行できません。… | `SURVEY_STATE_MACHINE_ARN` などが未設定 | CDK でデプロイした環境のタスクの環境変数を確認 |
+| `survey.execution_failed`（`error_code` が `survey_runner_unavailable`） | アンケートの実行基盤を利用できないため、… | 実行の開始・結果の読み取りが権限・設定の誤りで 30 分続けて失敗 | タスクロール・ステートマシンのロールの権限、KMS、閉域のエンドポイントのポリシーを確認 |
+| `survey.execution_failed`（`survey_inference_failed`） | 回答の生成に失敗しました。… | 実行が FAILED・ABORTED で終わった | `describe-execution` の `error`・`cause` を確認 |
+| `survey.execution_failed`（`survey_execution_timed_out`） | 回答の生成が制限時間内に終わりませんでした。… | 打ち切り時間を超えた | 並列数（`surveyMaxConcurrency`）と打ち切り時間の組を見直す（`cdk/README.md`） |
+| `survey.execution_failed`（`survey_too_many_failed_answers`） | …件中…件の回答を取得できなかったため、… | 取れなかった回答が 5% を超えた | 結果の `FAILED_*.json` のエラー名を確認（スロットリングなら並列数を下げる） |
 | `invalid s3 uri format` | エラーが発生しました。… | S3パスの形式不正 | ログのパスを確認 |
 | `nemotron dataset download failed (…)` | アンケートの処理中にエラーが発生しました。… | S3/DuckDB接続エラー | S3権限・Parquetファイル確認 |
 
@@ -734,28 +895,36 @@ uv run uvicorn web.main:app --reload --log-level debug
 
 | エラーメッセージ | 原因 | 対処法 |
 |---|---|---|
-| CSVファイルの解析に失敗しました | 不正なCSV形式 | UTF-8エンコーディング確認 |
+| CSVのヘッダー行に問題があります。… | 列名が空、または重複している | 各列に一意で空でない名前を付けて保存し直す |
 | データセットが見つかりません | 削除済み/ID不正 | データセット一覧を確認 |
-| データ取得がタイムアウトしました | データ量過多/クエリ複雑 | 条件を絞る／リトライ |
-| データソースにアクセスできませんでした | S3バケット/prefix不一致 | データセットのs3_pathを確認 |
+| カラム「…」はデータセットに存在しません | 紐付けキーなどに指定した列がない | データセットの列名を確認 |
+| データセットの処理中にエラーが発生しました。… | 内部エラー（S3/DB等） | 時間をおいて再試行。詳細はサーバーログを参照 |
 
 ---
 
 ### ログの確認方法
 
-#### AWS環境（ECS Express Mode）
+#### AWS環境
 
-1. AWSコンソール → ECS → クラスター `ai-persona-cluster-<env>` を選択
-2. サービス `ai-persona-<env>` → 「ログ」タブでコンテナログを確認
-3. または、サービス詳細 → タスク → 個別タスクの「ログ」タブで特定タスクのログを確認
+1. クラスター名とサービス名を、App スタックの出力 `ClusterName`・`ServiceName` で確認する（閉域構成はスタック名が `AIPersonaDevClosed-App`）
+
+   ```bash
+   aws cloudformation describe-stacks --stack-name AIPersonaDev-App --region ap-northeast-1 \
+     --query "Stacks[0].Outputs[?OutputKey=='ClusterName' || OutputKey=='ServiceName'].[OutputKey,OutputValue]" --output text
+   ```
+
+2. AWSコンソール → ECS → そのクラスター → サービス →「ログ」タブでコンテナログを確認する
+3. タスクが起動しないときは、同じサービスの「イベント」タブで原因を確認する
+
+ログは CloudWatch Logs に 30 日間残ります。
 
 エラー発生時刻を絞り込んで検索するとトラブルシューティングが効率的です。
 
 #### ローカル環境
 
 ```bash
-# デバッグモードで起動
-uv run uvicorn web.main:app --reload --log-level debug
+# デバッグモードで起動（.env は --env-file で読ませる）
+uv run uvicorn web.main:app --env-file .env --reload --log-level debug
 ```
 
 ---

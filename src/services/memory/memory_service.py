@@ -1,59 +1,86 @@
 """
 Memory Service Implementation
-AgentCore Memoryと連携する中核サービス
-
-Requirements:
-    - 1.1: AgentCore Memory接続（memory_id, region設定）
-    - 1.2: 接続検証
-    - 1.3: 接続失敗時のエラーハンドリング
-    - 1.4: 環境変数による設定
-    - 10.4: リトライロジック（指数バックオフ）
+Core service that works with AgentCore Memory
 """
 
 import logging
-from typing import Any, List, Optional
+import time
+from typing import Any, Callable, List, Optional
 
-from src.models.memory import MemoryEntry
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
+
+from src.models.memory import DeleteAllResult, MemoryEntry
 
 from .retry import RetryExhaustedError, with_retry
-from .strategy import MemoryStrategy
+from .strategy import (
+    MemoryStrategy,
+    is_under_namespaces,
+    list_page_params,
+    record_namespaces,
+)
 from .summary_strategy import MemoryOperationError, SummaryStrategy
 from .semantic_strategy import SemanticStrategy
 
 logger = logging.getLogger(__name__)
 
 
+def _error_code(error: ClientError) -> str:
+    code: str = error.response.get("Error", {}).get("Code", "")
+    return code
+
+
+#: The client used only by :meth:`MemoryService.delete_all`:
+#: short timeouts and no botocore retry, so one call
+#: never takes longer than :data:`CALL_BUDGET_SECONDS`. ``delete_all`` retries
+#: by itself, inside the deadline.
+#: ``total_max_attempts`` counts the first call, so 1 means botocore never
+#: retries (``max_attempts: 1`` in botocore's default legacy mode would still
+#: allow one retry).
+DELETE_CLIENT_CONFIG = Config(
+    connect_timeout=2,
+    read_timeout=5,
+    retries={"total_max_attempts": 1, "mode": "standard"},
+)
+#: Longest one call can take (connect 2 s + read 5 s). With less than this left
+#: before the deadline, no call is started.
+CALL_BUDGET_SECONDS = 7.0
+
+
+class _DeleteStopped(Exception):
+    """Internal: the deletion stopped (deadline or a failure)."""
+
+    def __init__(self, *, timed_out: bool, error_type: Optional[str] = None) -> None:
+        super().__init__("delete_all stopped")
+        self.timed_out = timed_out
+        self.error_type = error_type
+
+
 class MemoryConnectionError(Exception):
-    """AgentCore Memory接続エラー"""
+    """AgentCore Memory connection error."""
 
     pass
 
 
 class MemoryServiceError(Exception):
-    """Memory Service関連のエラー"""
+    """Errors raised by the Memory Service."""
 
     pass
 
 
 class MemoryService:
     """
-    AgentCore Memoryと連携する中核サービス
+    Core service that works with AgentCore Memory
 
-    Strategy Patternを使用して、異なる記憶戦略を動的に切り替え可能。
-    デフォルトではSummaryStrategyを使用し、SemanticStrategyも併用可能。
+    Uses the Strategy pattern so different memory strategies can be swapped dynamically.
+    SummaryStrategy is the default and SemanticStrategy can be used alongside it.
 
     Attributes:
-        memory_id: AgentCore MemoryリソースID
-        region: AWSリージョン
-        _strategy: 現在の記憶戦略（プライマリ）
-        _semantic_strategy: Semantic戦略（オプション）
-        _enabled: サービスが有効かどうか
-
-    Requirements:
-        - 1.1: AgentCore Memory接続
-        - 1.2: 接続検証
-        - 1.3: エラーハンドリング
-        - 1.4: 設定可能なmemory_id
+        memory_id: AgentCore Memory resource ID
+        region: AWS region
+        _strategy: Current memory strategy (primary)
+        _semantic_strategy: Semantic strategy (optional)
+        _enabled: Whether the service is enabled
     """
 
     def __init__(
@@ -62,19 +89,25 @@ class MemoryService:
         region: str = "us-east-1",
         strategy: Optional[MemoryStrategy] = None,
         validate_connection: bool = True,
+        delete_client: Any = None,
+        boto3_session: Any = None,
     ):
         """
-        MemoryServiceを初期化
+        Initialize MemoryService
 
         Args:
-            memory_id: AgentCore MemoryリソースID
-            region: AWSリージョン（デフォルト: us-east-1）
-            strategy: 使用する記憶戦略（デフォルト: SummaryStrategy）
-            validate_connection: 初期化時に接続を検証するか
+            memory_id: AgentCore Memory resource ID
+            region: AWS region (default: us-east-1)
+            strategy: Memory strategy to use (default: SummaryStrategy)
+            validate_connection: Whether to validate the connection at initialization
+            delete_client: Pre-built ``bedrock-agentcore`` client for
+                :meth:`delete_all` (tests); built lazily otherwise
+            boto3_session: Session the deletion client is built from (the
+                same credentials and region as the memory client)
 
         Raises:
-            MemoryConnectionError: 接続検証に失敗した場合
-            ValueError: memory_idが空の場合
+            MemoryConnectionError: If connection validation fails
+            ValueError: If memory_id is empty
         """
         if not memory_id:
             raise ValueError("memory_id is required")
@@ -84,17 +117,19 @@ class MemoryService:
         self._strategy: Optional[MemoryStrategy] = None
         self._semantic_strategy: Optional[SemanticStrategy] = None
         self._enabled = True
+        self._deletion_client = delete_client
+        self._boto3_session = boto3_session
 
-        # 戦略を設定（デフォルトはSummaryStrategy）
+        # Set the strategy (SummaryStrategy by default)
         if strategy:
             self._strategy = strategy
         else:
             self._init_default_strategy()
 
-        # Semantic戦略も初期化（設定されている場合）
+        # Also initialize the Semantic strategy (if configured)
         self._init_semantic_strategy()
 
-        # 接続検証
+        # Validate the connection
         if validate_connection:
             self._validate_connection()
 
@@ -107,7 +142,7 @@ class MemoryService:
         )
 
     def _init_default_strategy(self) -> None:
-        """デフォルトの記憶戦略（SummaryStrategy）を初期化"""
+        """Initialize the default memory strategy (SummaryStrategy)."""
         try:
             self._strategy = SummaryStrategy(
                 memory_id=self.memory_id, region=self.region
@@ -119,10 +154,9 @@ class MemoryService:
             ) from e
 
     def _init_semantic_strategy(self) -> None:
-        """Semantic戦略を初期化（設定されている場合）"""
-        from src.config import Config
-
-        config = Config()
+        """Initialize the Semantic strategy (if configured)."""
+        # The ID looked up with GetMemory at startup lives only in the shared config (not in environment variables)
+        from src.config import config
 
         if not config.SEMANTIC_MEMORY_STRATEGY_ID:
             logger.debug("Semantic strategy not configured, skipping initialization")
@@ -140,18 +174,18 @@ class MemoryService:
             )
         except Exception as e:
             logger.warning("Failed to initialize semantic strategy: %s", e)
-            # Semantic戦略の初期化失敗はサービス全体を停止させない
+            # A Semantic strategy initialization failure must not stop the whole service
             self._semantic_strategy = None
 
     def _validate_connection(self) -> None:
         """
-        AgentCore Memoryへの接続を検証
+        Validate the connection to AgentCore Memory
 
         Raises:
-            MemoryConnectionError: 接続検証に失敗した場合
+            MemoryConnectionError: If connection validation fails
         """
         try:
-            # 戦略が初期化されていることを確認
+            # Check that the strategy is initialized
             if not self._strategy:
                 raise MemoryConnectionError("Memory strategy not initialized")
 
@@ -163,14 +197,14 @@ class MemoryService:
             ) from e
 
     def _ensure_strategy(self) -> MemoryStrategy:
-        """戦略が設定されていることを確認し、戦略を返す"""
+        """Check that a strategy is set and return it."""
         if not self._strategy:
             raise MemoryServiceError("Memory strategy not configured")
         return self._strategy
 
     @property
     def is_semantic_enabled(self) -> bool:
-        """Semantic戦略が有効かどうかを返す"""
+        """Return whether the Semantic strategy is enabled."""
         return self._semantic_strategy is not None
 
     @with_retry(
@@ -183,18 +217,18 @@ class MemoryService:
         metadata: Optional[dict[str, Any]] = None,
     ) -> str:
         """
-        Semantic戦略で直接LTMに知識を保存する。
+        Save knowledge directly to LTM with the Semantic strategy.
 
         Args:
-            actor_id: ペルソナID
-            content: 保存するコンテンツ
-            metadata: 追加メタデータ
+            actor_id: Persona ID
+            content: Content to save
+            metadata: Additional metadata
 
         Returns:
-            保存された記憶のID
+            ID of the saved memory
 
         Raises:
-            MemoryServiceError: Semantic戦略が未設定、または保存失敗時
+            MemoryServiceError: If the Semantic strategy is not configured or saving fails
         """
         if not self._semantic_strategy:
             raise MemoryServiceError(
@@ -222,22 +256,22 @@ class MemoryService:
     )
     def delete_memory(self, actor_id: str, memory_id: str) -> bool:
         """
-        記憶を削除（Summary戦略とSemantic戦略の両方を試行）
+        Delete a memory (tries both the Summary and Semantic strategies)
 
         Args:
-            actor_id: ペルソナID
-            memory_id: 削除する記憶のID
+            actor_id: Persona ID
+            memory_id: ID of the memory to delete
 
         Returns:
-            削除に成功した場合True
+            True if deletion succeeded
 
         Raises:
-            MemoryServiceError: 削除に失敗した場合
+            MemoryServiceError: If deletion fails
         """
         strategy = self._ensure_strategy()
 
         try:
-            # まずSummary戦略で削除を試行
+            # Try the Summary strategy first
             result = strategy.delete(actor_id=actor_id, memory_id=memory_id)
 
             if result:
@@ -248,7 +282,7 @@ class MemoryService:
                 )
                 return True
 
-            # Summary戦略で見つからない場合、Semantic戦略で試行
+            # If not found in the Summary strategy, try the Semantic strategy
             if self._semantic_strategy:
                 result = self._semantic_strategy.delete(
                     actor_id=actor_id, memory_id=memory_id
@@ -275,7 +309,7 @@ class MemoryService:
                 f"Failed to delete memory after retries: {e.last_exception}"
             ) from e
         except MemoryOperationError:
-            # リトライ対象のエラーは再送出
+            # Re-raise errors that are retry targets
             raise
         except Exception as e:
             logger.error("Unexpected error deleting memory: %s", e)
@@ -286,24 +320,24 @@ class MemoryService:
     )
     def list_memories(self, actor_id: str) -> List[MemoryEntry]:
         """
-        ペルソナの全記憶を取得（Summary + Semantic戦略の両方から）
+        Get all memories of a persona (from both the Summary and Semantic strategies)
 
         Args:
-            actor_id: ペルソナID
+            actor_id: Persona ID
 
         Returns:
-            ペルソナに関連する全ての記憶エントリのリスト
+            List of all memory entries related to the persona
 
         Raises:
-            MemoryServiceError: 取得に失敗した場合
+            MemoryServiceError: If retrieval fails
         """
         strategy = self._ensure_strategy()
         all_memories: List[MemoryEntry] = []
 
         try:
-            # Summary戦略から記憶を取得
+            # Get memories from the Summary strategy
             summary_memories = strategy.list_all(actor_id=actor_id)
-            # 戦略タイプをメタデータに追加
+            # Add the strategy type to the metadata
             for memory in summary_memories:
                 if memory.metadata is None:
                     memory.metadata = {}
@@ -327,7 +361,7 @@ class MemoryService:
             logger.error("Unexpected error listing summary memories: %s", e)
             raise MemoryServiceError(f"Failed to list memories: {e}") from e
 
-        # Semantic戦略から記憶を取得（設定されている場合）
+        # Get memories from the Semantic strategy (if configured)
         if self._semantic_strategy:
             try:
                 semantic_memories = self._semantic_strategy.list_all(actor_id=actor_id)
@@ -340,7 +374,7 @@ class MemoryService:
                 )
 
             except Exception as e:
-                # Semantic戦略のエラーはログに記録するが、処理は継続
+                # Log Semantic strategy errors but continue processing
                 logger.warning(
                     "Failed to list semantic memories for actor=%s: %s", actor_id, e
                 )
@@ -350,3 +384,218 @@ class MemoryService:
         )
 
         return all_memories
+
+    # ------------------------------------------------------------------
+    # Deleting one record of an actor
+    # ------------------------------------------------------------------
+
+    def delete_owned_memory(self, actor_id: str, memory_id: str) -> bool:
+        """Delete one record only when it belongs to ``actor_id``.
+
+        The record is read with ``GetMemoryRecord`` first; it is deleted only
+        when one of its namespaces lies under a namespace of ``actor_id``
+        (both strategies). A record of another actor is left untouched and
+        reported exactly like a record that does not exist.
+
+        Args:
+            actor_id: The persona ID.
+            memory_id: The memory record ID.
+
+        Returns:
+            True when the record was deleted; False when it does not exist or
+            belongs to another actor.
+
+        Raises:
+            MemoryServiceError: Reading or deleting the record failed.
+        """
+        namespaces = self._namespaces(actor_id)
+        if not namespaces or not memory_id:
+            return False
+        client = self._delete_client()
+        found = self._get_record(client, memory_id)
+        if found is None:
+            return False
+        if not is_under_namespaces(record_namespaces(found), namespaces):
+            logger.warning(
+                "Memory record is not the actor's: actor=%s, memory_id=%s",
+                actor_id,
+                memory_id,
+            )
+            return False
+        try:
+            client.delete_memory_record(
+                memoryId=self.memory_id, memoryRecordId=memory_id
+            )
+        except ClientError as e:
+            if _error_code(e) == "ResourceNotFoundException":
+                return False
+            raise MemoryServiceError(
+                f"memory record delete failed ({type(e).__name__})"
+            ) from e
+        except BotoCoreError as e:
+            raise MemoryServiceError(
+                f"memory record delete failed ({type(e).__name__})"
+            ) from e
+        logger.info("Memory deleted: actor=%s, memory_id=%s", actor_id, memory_id)
+        return True
+
+    def _get_record(self, client: Any, memory_id: str) -> Optional[dict[str, Any]]:
+        """Read one record; None when it does not exist (or the ID is malformed)."""
+        try:
+            found: dict[str, Any] = client.get_memory_record(
+                memoryId=self.memory_id, memoryRecordId=memory_id
+            )
+            return found
+        except ParamValidationError:
+            return None  # an ID AgentCore would never issue
+        except ClientError as e:
+            if _error_code(e) == "ResourceNotFoundException":
+                return None
+            raise MemoryServiceError(
+                f"memory record read failed ({type(e).__name__})"
+            ) from e
+        except BotoCoreError as e:
+            raise MemoryServiceError(
+                f"memory record read failed ({type(e).__name__})"
+            ) from e
+
+    # ------------------------------------------------------------------
+    # Deleting every memory of an actor
+    # ------------------------------------------------------------------
+
+    def _delete_client(self) -> Any:
+        """The ``bedrock-agentcore`` client used only for :meth:`delete_all`."""
+        if self._deletion_client is None:
+            import boto3
+
+            session = self._boto3_session or boto3.Session()
+            self._deletion_client = session.client(
+                "bedrock-agentcore",
+                region_name=self.region,
+                config=DELETE_CLIENT_CONFIG,
+            )
+        return self._deletion_client
+
+    def _namespaces(self, actor_id: str) -> List[str]:
+        names: List[str] = []
+        for strategy in (self._strategy, self._semantic_strategy):
+            namespaces_for = getattr(strategy, "namespaces_for", None)
+            if callable(namespaces_for):
+                names += [n for n in namespaces_for(actor_id) if n not in names]
+        return names
+
+    def delete_all(
+        self,
+        actor_id: str,
+        deadline: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> DeleteAllResult:
+        """Delete every memory record of ``actor_id`` before ``deadline``.
+
+        Both strategies' namespaces are read page by page and every record is
+        deleted with the dedicated client. No call starts with less than
+        :data:`CALL_BUDGET_SECONDS` left, so the deadline is never exceeded. A
+        failed delete is retried once (time permitting). Nothing is raised:
+        the outcome comes back as a :class:`DeleteAllResult`.
+
+        Args:
+            actor_id: The persona ID.
+            deadline: A ``clock`` value after which no call may finish.
+            clock: Monotonic clock (tests pass a fake one).
+        """
+        if not self._enabled:
+            return DeleteAllResult.nothing()
+        namespaces = self._namespaces(actor_id)
+        if not namespaces:
+            return DeleteAllResult.nothing()
+
+        deleted = 0
+        found = 0
+        # Namespaces whose last page has been listed; when the work stops, the
+        # remaining count is known only if every namespace was listed to the end.
+        listed_to_end = 0
+
+        def ensure_time() -> None:
+            if deadline - clock() < CALL_BUDGET_SECONDS:
+                raise _DeleteStopped(timed_out=True)
+
+        try:
+            client = self._delete_client()
+            for namespace in namespaces:
+                next_token: Optional[str] = None
+                while True:
+                    ensure_time()
+                    page = self._list_page(client, namespace, next_token)
+                    records = page.get("memoryRecordSummaries", [])
+                    found += len(records)
+                    next_token = page.get("nextToken")
+                    if not next_token:
+                        listed_to_end += 1
+                    for record in records:
+                        self._delete_record(client, record, ensure_time)
+                        deleted += 1
+                    if not next_token:
+                        break
+        except _DeleteStopped as stop:
+            remaining = found - deleted if listed_to_end == len(namespaces) else None
+            logger.warning(
+                "delete_all stopped for actor=%s (timed_out=%s, deleted=%d)",
+                actor_id,
+                stop.timed_out,
+                deleted,
+            )
+            return DeleteAllResult(
+                deleted=deleted,
+                remaining=remaining,
+                timed_out=stop.timed_out,
+                error_type=stop.error_type,
+            )
+        except Exception as e:  # never raise from a cleanup step
+            logger.warning(
+                "delete_all failed for actor=%s: %s", actor_id, type(e).__name__
+            )
+            return DeleteAllResult(
+                deleted=deleted,
+                remaining=None,
+                timed_out=False,
+                error_type=type(e).__name__,
+            )
+        return DeleteAllResult(deleted=deleted, remaining=0, timed_out=False)
+
+    def _list_page(
+        self, client: Any, namespace: str, next_token: Optional[str]
+    ) -> dict[str, Any]:
+        params = list_page_params(self.memory_id, namespace, next_token)
+        try:
+            page: dict[str, Any] = client.list_memory_records(**params)
+            return page
+        except (ClientError, BotoCoreError) as e:
+            raise _DeleteStopped(timed_out=False, error_type=type(e).__name__) from e
+
+    def _delete_record(
+        self,
+        client: Any,
+        record: dict[str, Any],
+        ensure_time: Callable[[], None],
+    ) -> None:
+        record_id = record.get("memoryRecordId", "")
+        for attempt in range(2):  # the call and one retry
+            ensure_time()
+            try:
+                client.delete_memory_record(
+                    memoryId=self.memory_id, memoryRecordId=record_id
+                )
+                return
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code", "")
+                if code == "ResourceNotFoundException":
+                    return  # already gone
+                if attempt == 1:
+                    raise _DeleteStopped(
+                        timed_out=False, error_type=type(e).__name__
+                    ) from e
+            except BotoCoreError as e:
+                if attempt == 1:
+                    raise _DeleteStopped(
+                        timed_out=False, error_type=type(e).__name__
+                    ) from e

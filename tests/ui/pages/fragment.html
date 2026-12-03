@@ -1,0 +1,5 @@
+{% extends "_frame.html" %}
+{# Put a real partial template inside a container that has the swap target id #}
+{% block component %}
+<div id="{{ container_id }}">{{ fragment | safe }}</div>
+{% endblock %}

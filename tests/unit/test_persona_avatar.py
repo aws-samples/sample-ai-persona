@@ -1,4 +1,4 @@
-"""ペルソナのアイコン画像（モデル・PersonaManager・表示ヘルパー）のテスト"""
+"""Tests for persona avatar images (model, PersonaManager, display helper)."""
 
 from io import BytesIO
 from unittest.mock import Mock
@@ -7,7 +7,9 @@ import pytest
 from PIL import Image
 
 from src.managers.persona_manager import PersonaManager, PersonaManagerError
-from src.models.errors import ErrorCode
+from src.models.asset_delivery import DeliveryResult, SizeLimit
+from src.models.authz import Principal, Role
+from src.models.errors import CodedError, ErrorCode
 from src.models.persona import Persona
 from tests.error_helpers import raises_code
 from web.routers._persona_avatar import persona_avatar_url
@@ -26,7 +28,11 @@ def _persona(avatar_path: str | None = None) -> Persona:
         pain_points=["p"],
         goals=["g"],
     )
-    return persona.with_avatar(avatar_path)
+    return persona.with_avatar(avatar_path).owned_by(OWNER.sub)
+
+
+#: The persona's owner: avatar changes need manage, the URL needs read
+OWNER = Principal("sub-owner", frozenset({Role.MEMBER}))
 
 
 def _png() -> bytes:
@@ -75,7 +81,7 @@ class TestPersonaAvatarUrlHelper:
 @pytest.fixture
 def db():
     mock = Mock()
-    mock.update_persona_avatar.return_value = True
+    mock.update_avatar.return_value = True
     return mock
 
 
@@ -89,15 +95,15 @@ def s3():
 
 @pytest.fixture
 def manager(db, s3):
-    return PersonaManager(database_service=db, s3_service=s3)
+    return PersonaManager(persona_store=db, s3_service=s3)
 
 
 class TestSetAvatar:
     def test_uploads_normalized_webp_and_saves_path(self, manager, db, s3):
         persona = _persona()
-        db.get_persona.return_value = persona
+        db.get.return_value = persona
 
-        updated = manager.set_avatar(persona.id, _png())
+        updated = manager.set_avatar(OWNER, persona.id, _png())
 
         assert updated.avatar_path == NEW_PATH
         content, key = s3.upload_file.call_args.args
@@ -106,65 +112,65 @@ class TestSetAvatar:
         assert s3.upload_file.call_args.kwargs["content_type"] == "image/webp"
         with Image.open(BytesIO(content)) as img:
             assert img.format == "WEBP"
-        # 読み取った時点の値（画像なし）を条件に、パスだけを書き込む
-        db.update_persona_avatar.assert_called_once()
-        call = db.update_persona_avatar.call_args
+        # write only the path, conditioned on the value read at that time (no image)
+        db.update_avatar.assert_called_once()
+        call = db.update_avatar.call_args
         assert call.args == (persona.id,)
         assert call.kwargs["new_path"] == NEW_PATH
         assert call.kwargs["expected_path"] is None
-        db.update_persona.assert_not_called()
+        db.update_editable.assert_not_called()
         s3.delete_file.assert_not_called()
 
     def test_replacing_deletes_previous_object(self, manager, db, s3):
-        db.get_persona.return_value = _persona(OLD_PATH)
+        db.get.return_value = _persona(OLD_PATH)
 
-        manager.set_avatar("p1", _png())
+        manager.set_avatar(OWNER, "p1", _png())
 
-        assert db.update_persona_avatar.call_args.kwargs["expected_path"] == OLD_PATH
+        assert db.update_avatar.call_args.kwargs["expected_path"] == OLD_PATH
         s3.delete_file.assert_called_once_with(OLD_PATH)
 
     def test_db_failure_rolls_back_uploaded_object(self, manager, db, s3):
-        db.get_persona.return_value = _persona(OLD_PATH)
-        db.update_persona_avatar.side_effect = RuntimeError("boom")
+        db.get.return_value = _persona(OLD_PATH)
+        db.update_avatar.side_effect = RuntimeError("boom")
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_UPDATE_FAILED):
-            manager.set_avatar("p1", _png())
+            manager.set_avatar(OWNER, "p1", _png())
 
         s3.delete_file.assert_called_once_with(NEW_PATH)
 
     def test_persona_deleted_during_upload_is_not_recreated(self, manager, db, s3):
-        """処理中にペルソナが削除された: 新しい画像を消して NOT_FOUND"""
-        db.get_persona.side_effect = [_persona(OLD_PATH), None]
-        db.update_persona_avatar.return_value = False
+        """The persona was deleted during processing: delete the new image and raise NOT_FOUND."""
+        db.get.side_effect = [_persona(OLD_PATH), None]
+        db.update_avatar.return_value = False
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_NOT_FOUND):
-            manager.set_avatar("p1", _png())
+            manager.set_avatar(OWNER, "p1", _png())
 
-        db.update_persona.assert_not_called()
-        db.save_persona.assert_not_called()
+        db.update_editable.assert_not_called()
+        db.put_new.assert_not_called()
         s3.delete_file.assert_called_once_with(NEW_PATH)
 
     def test_concurrent_change_is_conflict(self, manager, db, s3):
-        """同時アップロードで先を越された: 自分の画像だけ消し、相手の画像と旧画像は残す"""
-        db.get_persona.side_effect = [_persona(OLD_PATH), _persona("s3://other")]
-        db.update_persona_avatar.return_value = False
+        """Beaten by a concurrent upload: delete only our own image and keep the other's and the old one."""
+        db.get.side_effect = [_persona(OLD_PATH), _persona("s3://other")]
+        db.update_avatar.return_value = False
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AVATAR_CONFLICT):
-            manager.set_avatar("p1", _png())
+            manager.set_avatar(OWNER, "p1", _png())
 
         s3.delete_file.assert_called_once_with(NEW_PATH)
 
     def test_invalid_image_is_rejected_before_upload(self, manager, db, s3):
-        db.get_persona.return_value = _persona()
+        db.get.return_value = _persona()
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AVATAR_INVALID_IMAGE):
-            manager.set_avatar("p1", b"<svg></svg>")
+            manager.set_avatar(OWNER, "p1", b"<svg></svg>")
 
         s3.upload_file.assert_not_called()
 
     def test_empty_file_is_rejected(self, manager):
         with raises_code(PersonaManagerError, ErrorCode.FILE_EMPTY):
-            manager.set_avatar("p1", b"")
+            manager.set_avatar(OWNER, "p1", b"")
 
     def test_oversized_file_is_rejected(self, manager, monkeypatch):
         from src.config import config
@@ -172,97 +178,167 @@ class TestSetAvatar:
         monkeypatch.setattr(config, "MAX_IMAGE_SIZE", 10)
 
         with raises_code(PersonaManagerError, ErrorCode.FILE_TOO_LARGE):
-            manager.set_avatar("p1", b"x" * 11)
+            manager.set_avatar(OWNER, "p1", b"x" * 11)
 
     def test_missing_persona_is_not_found(self, manager, db):
-        db.get_persona.return_value = None
+        db.get.return_value = None
 
-        with raises_code(PersonaManagerError, ErrorCode.PERSONA_NOT_FOUND):
-            manager.set_avatar("missing", _png())
+        with raises_code(CodedError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.set_avatar(OWNER, "missing", _png())
 
     def test_upload_failure_is_transient(self, manager, db, s3):
-        db.get_persona.return_value = _persona()
+        db.get.return_value = _persona()
         s3.upload_file.side_effect = RuntimeError("s3 down")
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
-            manager.set_avatar("p1", _png())
+            manager.set_avatar(OWNER, "p1", _png())
 
-        db.update_persona.assert_not_called()
+        db.update_editable.assert_not_called()
 
 
 class TestDeleteAvatar:
     def test_clears_path_and_deletes_object(self, manager, db, s3):
-        db.get_persona.return_value = _persona(OLD_PATH)
+        db.get.return_value = _persona(OLD_PATH)
 
-        updated = manager.delete_avatar("p1")
+        updated = manager.delete_avatar(OWNER, "p1")
 
         assert updated.avatar_path is None
-        call = db.update_persona_avatar.call_args
+        call = db.update_avatar.call_args
         assert call.kwargs["new_path"] is None
         assert call.kwargs["expected_path"] == OLD_PATH
         s3.delete_file.assert_called_once_with(OLD_PATH)
 
     def test_noop_without_avatar(self, manager, db, s3):
-        db.get_persona.return_value = _persona()
+        db.get.return_value = _persona()
 
-        manager.delete_avatar("p1")
+        manager.delete_avatar(OWNER, "p1")
 
-        db.update_persona_avatar.assert_not_called()
+        db.update_avatar.assert_not_called()
         s3.delete_file.assert_not_called()
 
     def test_db_failure_keeps_object(self, manager, db, s3):
-        db.get_persona.return_value = _persona(OLD_PATH)
-        db.update_persona_avatar.side_effect = RuntimeError("boom")
+        db.get.return_value = _persona(OLD_PATH)
+        db.update_avatar.side_effect = RuntimeError("boom")
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_UPDATE_FAILED):
-            manager.delete_avatar("p1")
+            manager.delete_avatar(OWNER, "p1")
 
         s3.delete_file.assert_not_called()
 
     def test_concurrent_change_keeps_objects(self, manager, db, s3):
-        """解除中に別の画像へ差し替えられた: どちらの画像も消さない"""
-        db.get_persona.side_effect = [_persona(OLD_PATH), _persona(NEW_PATH)]
-        db.update_persona_avatar.return_value = False
+        """Replaced by another image during removal: delete neither image."""
+        db.get.side_effect = [_persona(OLD_PATH), _persona(NEW_PATH)]
+        db.update_avatar.return_value = False
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AVATAR_CONFLICT):
-            manager.delete_avatar("p1")
+            manager.delete_avatar(OWNER, "p1")
 
         s3.delete_file.assert_not_called()
 
 
-class TestGetAvatarUrl:
-    def test_returns_presigned_url(self, manager, db, s3):
-        db.get_persona.return_value = _persona(OLD_PATH)
+class TestDeliverAvatar:
+    """After the read authorization, the avatar handle is passed to AssetDelivery."""
 
-        assert manager.get_avatar_url("p1") == "https://signed.example/x"
-        s3.generate_presigned_url.assert_called_once_with(OLD_PATH, 3600)
+    STRANGER = Principal("sub-stranger", frozenset({Role.MEMBER}))
 
-    def test_without_avatar_is_not_found(self, manager, db):
-        db.get_persona.return_value = _persona()
+    @pytest.fixture
+    def delivery(self) -> Mock:
+        mock = Mock()
+        mock.deliver.return_value = DeliveryResult.redirect("https://signed")
+        return mock
+
+    @pytest.fixture
+    def delivering(self, db, s3, delivery):
+        return PersonaManager(persona_store=db, s3_service=s3, asset_delivery=delivery)
+
+    def test_hands_the_avatar_handle_to_asset_delivery(self, delivering, db, delivery):
+        persona = _persona(OLD_PATH)
+        db.get.return_value = persona
+
+        result = delivering.deliver_avatar(OWNER, persona.id)
+
+        assert result is delivery.deliver.return_value
+        handle = delivery.deliver.call_args.args[0]
+        assert handle.s3_path == OLD_PATH
+        assert handle.content_type == "image/webp"
+        assert handle.download_name == f"{persona.id}.webp"
+        assert handle.size_limit is SizeLimit.UPLOAD
+        assert handle.not_found_code is ErrorCode.PERSONA_AVATAR_NOT_FOUND
+        assert handle.presigned_expiration == 3600
+        assert handle.check_exists is False
+
+    def test_unreadable_persona_never_reaches_asset_delivery(
+        self, delivering, db, delivery
+    ):
+        db.get.return_value = _persona(OLD_PATH)
+
+        with raises_code(CodedError, ErrorCode.PERSONA_NOT_FOUND):
+            delivering.deliver_avatar(self.STRANGER, "p1")
+        delivery.deliver.assert_not_called()
+
+    def test_without_avatar_is_not_found(self, delivering, db, delivery):
+        db.get.return_value = _persona()
 
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AVATAR_NOT_FOUND):
-            manager.get_avatar_url("p1")
+            delivering.deliver_avatar(OWNER, "p1")
+        delivery.deliver.assert_not_called()
+
+    def test_default_delivery_signs_with_the_manager_s3(self, manager, db, s3):
+        db.get.return_value = _persona(OLD_PATH)
+
+        result = manager.deliver_avatar(OWNER, "p1")
+
+        assert result.presigned_url == "https://signed.example/x"
+        s3.generate_presigned_url.assert_called_once_with(OLD_PATH, 3600)
+
+    def test_signing_failure_is_a_persona_operation_failure(self, manager, db, s3):
+        db.get.return_value = _persona(OLD_PATH)
+        s3.generate_presigned_url.side_effect = RuntimeError("boom")
+
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
+            manager.deliver_avatar(OWNER, "p1")
 
 
 class TestDeletePersonaCleansUpAvatar:
-    def test_deletes_avatar_of_deleted_record(self, manager, db, s3):
-        """削除と同時に得たレコードの画像を消す（事前の読み取りに頼らない）"""
-        db.delete_persona_returning_old.return_value = _persona(OLD_PATH)
+    """Deletes the image of the body at deletion time (the return value of delete_with_shares)."""
 
-        assert manager.delete_persona("p1") is True
+    OWNER = Principal("sub-owner", frozenset({Role.MEMBER}))
+
+    @pytest.fixture
+    def sharing(self) -> Mock:
+        return Mock()
+
+    @pytest.fixture
+    def deleter(self, db, s3, sharing) -> PersonaManager:
+        bindings = Mock()
+        bindings.list_for_persona.return_value = []
+        return PersonaManager(
+            persona_store=db,
+            s3_service=s3,
+            resource_sharing=sharing,
+            binding_store=bindings,
+            memory_service=None,
+        )
+
+    def test_deletes_avatar_of_deleted_record(self, deleter, db, s3, sharing):
+        """Deletes the image of the record obtained together with the deletion (does not rely on a prior read)."""
+        sharing.delete_with_shares.return_value = {"id": "p1", "avatar_path": OLD_PATH}
+
+        assert deleter.delete_persona(self.OWNER, "p1") is True
         s3.delete_file.assert_called_once_with(OLD_PATH)
-        db.get_persona.assert_not_called()
+        db.get.assert_not_called()
 
-    def test_s3_failure_does_not_fail_persona_deletion(self, manager, db, s3):
-        db.delete_persona_returning_old.return_value = _persona(OLD_PATH)
+    def test_s3_failure_does_not_fail_persona_deletion(self, deleter, s3, sharing):
+        sharing.delete_with_shares.return_value = {"id": "p1", "avatar_path": OLD_PATH}
         s3.delete_file.side_effect = RuntimeError("s3 down")
 
-        assert manager.delete_persona("p1") is True
+        assert deleter.delete_persona(self.OWNER, "p1") is True
 
-    def test_not_found_does_not_touch_s3(self, manager, db, s3):
-        db.delete_persona_returning_old.return_value = None
+    def test_not_found_does_not_touch_s3(self, deleter, s3, sharing):
+        sharing.delete_with_shares.return_value = None
 
-        assert manager.delete_persona("p1") is False
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_NOT_FOUND):
+            deleter.delete_persona(self.OWNER, "p1")
         s3.delete_file.assert_not_called()
 
 
@@ -275,12 +351,12 @@ class TestAvatarStorageUnavailable:
             raise RuntimeError("S3_BUCKET_NAME is not set")
 
         monkeypatch.setattr(service_factory, "get_s3_service", _no_bucket)
-        return PersonaManager(database_service=db)
+        return PersonaManager(persona_store=db)
 
     def test_upload_is_disabled(self, manager_without_s3):
         assert manager_without_s3.avatar_upload_enabled() is False
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AVATAR_UNAVAILABLE):
-            manager_without_s3.set_avatar("p1", _png())
+            manager_without_s3.set_avatar(OWNER, "p1", _png())
 
 
 class TestAvatarPixelLimit:
@@ -288,12 +364,12 @@ class TestAvatarPixelLimit:
         from src.managers.shared import image_normalize
 
         monkeypatch.setattr(image_normalize, "MAX_AVATAR_SOURCE_PIXELS", 100)
-        db.get_persona.return_value = _persona()
+        db.get.return_value = _persona()
 
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_AVATAR_TOO_MANY_PIXELS
         ) as exc_info:
-            manager.set_avatar("p1", _png())
+            manager.set_avatar(OWNER, "p1", _png())
 
         assert exc_info.value.context["max_pixels_10k"] == "0"
         s3.upload_file.assert_not_called()

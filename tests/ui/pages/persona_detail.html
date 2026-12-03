@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{#
+  Component page for the persona detail. Renders the same two partial templates
+  as the real screen (persona/detail.html) in the owner (manageable=True) and
+  shared-reader (False) contexts. It extends base.html rather than _frame.html so
+  the h1 is only the persona's name. The binding lists are loaded by htmx, so
+  tests register responses for /persona/{id}/kb-binding and
+  /persona/{id}/dataset-bindings.
+#}
+{% block content %}
+<div class="max-w-4xl mx-auto" id="persona-detail-container">
+    {% include "persona/partials/detail_header.html" %}
+    {% include "persona/partials/detail_body.html" %}
+</div>
+{% endblock %}

@@ -1,9 +1,10 @@
-"""行動データ自動紐付け機能のユニットテスト"""
+"""Unit tests for the behavior-data auto-link feature."""
 
 import pytest
 from unittest.mock import Mock, patch
 
 from src.models.persona import Persona
+from tests.conftest import MEMBER_A
 
 
 @pytest.fixture
@@ -20,20 +21,22 @@ def mock_persona():
 
 
 class TestAutoLinkBehaviorFlag:
-    """auto_link_behavior フラグのバリデーション（PersonaGenerationManager）"""
+    """Validation of the auto_link_behavior flag (PersonaGenerationManager)."""
 
     def _make_manager(self):
         from src.managers.persona_generation_manager import PersonaGenerationManager
 
         mock_agent_service = Mock()
         mgr = PersonaGenerationManager(
-            agent_service=mock_agent_service, database_service=Mock()
+            agent_service=mock_agent_service,
+            candidate_store=Mock(),
+            s3_service=None,
         )
         mgr._determine_tools = Mock(return_value=[])
         return mgr, mock_agent_service
 
     def test_auto_link_forces_persona_count_to_one(self, mock_persona):
-        """auto_link_behavior=True の場合、persona_count が 1 に強制される"""
+        """With auto_link_behavior=True, persona_count is forced to 1."""
         from src.managers.persona_generation_manager import _PersonaListOutput
 
         mgr, mock_as = self._make_manager()
@@ -55,7 +58,8 @@ class TestAutoLinkBehaviorFlag:
             [],
         )
 
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER_A.principal(),
             file_contents=[],
             data_type="dwh",
             persona_count=5,
@@ -67,7 +71,7 @@ class TestAutoLinkBehaviorFlag:
         assert "1個" in call_kwargs["prompt"]
 
     def test_auto_link_appends_behavior_extraction_instruction(self, mock_persona):
-        """auto_link_behavior=True の場合、行動データ抽出指示がpromptに追記される"""
+        """With auto_link_behavior=True, behavior-data extraction instructions are appended to the prompt."""
         from src.managers.persona_generation_manager import _PersonaListOutput
 
         mgr, mock_as = self._make_manager()
@@ -89,7 +93,8 @@ class TestAutoLinkBehaviorFlag:
             [],
         )
 
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER_A.principal(),
             file_contents=[],
             data_type="dwh",
             persona_count=1,
@@ -103,7 +108,7 @@ class TestAutoLinkBehaviorFlag:
         assert "行動データCSVエクスポート" in prompt
 
     def test_without_auto_link_no_behavior_instruction(self, mock_persona):
-        """auto_link_behavior=False の場合、行動データ抽出指示は追記されない"""
+        """With auto_link_behavior=False, no behavior-data extraction instructions are appended."""
         from src.managers.persona_generation_manager import _PersonaListOutput
 
         mgr, mock_as = self._make_manager()
@@ -125,7 +130,8 @@ class TestAutoLinkBehaviorFlag:
             [],
         )
 
-        mgr.generate_and_cache(
+        mgr.generate(
+            MEMBER_A.principal(),
             file_contents=[],
             data_type="dwh",
             persona_count=3,
@@ -139,7 +145,7 @@ class TestAutoLinkBehaviorFlag:
 
 
 class TestInferBehaviorDataType:
-    """infer_behavior_data_type のテスト"""
+    """Tests for infer_behavior_data_type."""
 
     def test_purchase_columns(self):
         from src.managers.shared.file_utils import infer_behavior_data_type
@@ -172,7 +178,7 @@ class TestInferBehaviorDataType:
 
 
 class TestDetectBindingKey:
-    """detect_binding_key のテスト"""
+    """Tests for detect_binding_key."""
 
     def test_detects_user_id(self):
         from src.managers.shared.file_utils import detect_binding_key
@@ -200,7 +206,7 @@ class TestDetectBindingKey:
 
 
 class TestBuildBehaviorDatasetCandidates:
-    """_build_behavior_dataset_candidates のテスト"""
+    """Tests for _build_behavior_dataset_candidates."""
 
     @patch("src.services.data_agent_service.DataAgentService.download_csv")
     def test_builds_candidates_from_csv_urls(self, mock_download):
@@ -209,7 +215,7 @@ class TestBuildBehaviorDatasetCandidates:
         csv_content = b"user_id,purchase_date,amount\nU001,2024-01-01,5000\nU001,2024-01-15,3000\n"
         mock_download.return_value = csv_content
 
-        mgr = PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        mgr = PersonaGenerationManager(agent_service=Mock())
         candidates = mgr._build_behavior_dataset_candidates(
             csv_urls=["https://s3.amazonaws.com/bucket/file.csv"],
             persona_name="田中太郎",
@@ -229,7 +235,7 @@ class TestBuildBehaviorDatasetCandidates:
 
         mock_download.return_value = b"col1\n"
 
-        mgr = PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        mgr = PersonaGenerationManager(agent_service=Mock())
         candidates = mgr._build_behavior_dataset_candidates(
             csv_urls=["https://s3.amazonaws.com/bucket/empty.csv"],
             persona_name="テスト",
@@ -245,7 +251,7 @@ class TestBuildBehaviorDatasetCandidates:
 
         mock_download.side_effect = Exception("Download failed")
 
-        mgr = PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        mgr = PersonaGenerationManager(agent_service=Mock())
         candidates = mgr._build_behavior_dataset_candidates(
             csv_urls=["https://s3.amazonaws.com/bucket/fail.csv"],
             persona_name="テスト",
@@ -257,12 +263,12 @@ class TestBuildBehaviorDatasetCandidates:
 
 
 class TestExtractUserIdFromLog:
-    """_extract_user_id_from_log のテスト"""
+    """Tests for _extract_user_id_from_log."""
 
     def _make_manager(self):
         from src.managers.persona_generation_manager import PersonaGenerationManager
 
-        return PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        return PersonaGenerationManager(agent_service=Mock())
 
     def test_extracts_customer_id_from_thinking_log(self):
         mgr = self._make_manager()
@@ -307,12 +313,12 @@ class TestExtractUserIdFromLog:
 
 
 class TestExtractLabelFromToolCall:
-    """_extract_label_from_tool_call のテスト"""
+    """Tests for _extract_label_from_tool_call."""
 
     def _make_manager(self):
         from src.managers.persona_generation_manager import PersonaGenerationManager
 
-        return PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        return PersonaGenerationManager(agent_service=Mock())
 
     def test_extracts_label_from_csv_export_request(self):
         mgr = self._make_manager()

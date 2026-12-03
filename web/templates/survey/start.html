@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon_play, icon_arrow_left, icon_document, icon_pencil, icon_users, icon_cog %}
+{% from "components/list_tabs.html" import list_tabs, list_tabpanel %}
 
 {% block content %}
 <div class="max-w-3xl mx-auto" x-data="surveyStartForm()">
@@ -15,17 +16,9 @@
         </a>
     </div>
 
-    <!-- エラーメッセージ -->
+    <!-- Error message -->
     <div id="execute-error"></div>
 
-    {% if not templates %}
-    <div class="bg-yellow-50 border border-yellow-200 rounded-lg p-6 text-center">
-        <p class="text-yellow-800 mb-4">テンプレートがまだ作成されていません。</p>
-        <a href="/survey/templates/new" class="bg-teal-600 text-white px-4 py-2 rounded-md hover:bg-teal-700 transition-colors">
-            テンプレートを作成する
-        </a>
-    </div>
-    {% else %}
     <form id="survey-form"
           hx-post="/survey/execute"
           hx-target="#survey-form"
@@ -33,21 +26,30 @@
           hx-indicator="#execute-spinner"
           @submit="prepareFilters()">
 
-        <!-- テンプレート選択 -->
+        <!-- Template selection -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <label class="block text-lg font-semibold text-gray-900 mb-2 flex items-center gap-2">
                 {{ icon_document("w-5 h-5 text-teal-600") }} テンプレート選択
             </label>
-            <select name="template_id" required x-model="templateId"
-                    class="w-full border border-gray-300 rounded-md px-3 py-2 focus:ring-blue-500 focus:border-blue-500">
-                <option value="">テンプレートを選択してください</option>
-                {% for tmpl in templates %}
-                <option value="{{ tmpl.id }}">{{ tmpl.name }}（{{ tmpl.questions|length }}問）</option>
-                {% endfor %}
-            </select>
+            {#- Only readable templates. Tabs (mine, shared with me, all) and name search. #}
+            <input type="search" name="search" value="{{ current_search or '' }}" placeholder="テンプレート名を検索..."
+                   aria-label="テンプレート名で検索"
+                   class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm mb-3 focus:ring-blue-500 focus:border-blue-500"
+                   hx-get="/survey/start" hx-target="#start-template-panel" hx-swap="innerHTML"
+                   hx-trigger="keyup changed delay:300ms" hx-include="#start-template-panel [data-start-template-tab]"
+                   @keydown.enter.prevent>
+            {%- set active = listing.tab.value if listing else (tab or "mine") %}
+            {{ list_tabs(active, listing.counts if listing else {}, listing.show_all if listing else False, "/survey/start", "start-template-panel") }}
+            {% call list_tabpanel("start-template-panel", active, "/survey/start") %}
+            {%- if listing %}
+            {% include "survey/partials/start_template_select.html" %}
+            {%- else %}
+            {% include "partials/error_banner.html" %}
+            {%- endif %}
+            {% endcall %}
         </div>
 
-        <!-- アンケート名・説明 -->
+        <!-- Survey name and description -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <div class="mb-4">
                 <label class="block text-lg font-semibold text-gray-900 mb-2 flex items-center gap-2">
@@ -63,7 +65,7 @@
             </div>
         </div>
 
-        <!-- データソース選択 -->
+        <!-- Data source selection -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <label class="block text-lg font-semibold text-gray-900 mb-2 flex items-center gap-2">
                 {{ icon_users("w-5 h-5 text-purple-600") }} ペルソナデータソース
@@ -81,26 +83,27 @@
                 {% if nemotron_available %}
                 <option value="nemotron">オープンデータ(Nemotron-Personas-Japan)</option>
                 {% endif %}
-                {% for ds in custom_datasets %}
-                <option value="custom:{{ ds.name }}">カスタムデータ（{{ ds.name }}）</option>
+                {#- Only usable custom data (by usage scope). The value is the ID. #}
+                {% for record in custom_data %}
+                <option value="custom:{{ record.id }}">カスタムデータ（{{ record.name }}）</option>
                 {% endfor %}
-                {% if not nemotron_available and not custom_datasets %}
+                {% if not nemotron_available and not custom_data %}
                 <option value="" disabled selected>利用可能なデータセットがありません</option>
                 {% endif %}
             </select>
             <p class="text-sm text-gray-500 mt-2" x-show="datasourceCounts[currentDatasource]">
                 含まれるペルソナ数: <span class="font-semibold text-gray-700" x-text="(datasourceCounts[currentDatasource] || 0).toLocaleString()"></span> 人
             </p>
-            {% if not nemotron_available and not custom_datasets %}
-            <p class="text-sm text-yellow-600 mt-2">
-                <a href="/survey/persona-data" class="underline">ペルソナデータ設定</a>からデータセットを準備してください。
+            {% if not nemotron_available and not custom_data %}
+            <p class="text-sm text-yellow-800 mt-2">
+                使えるペルソナデータがありません。<a href="/survey/persona-data" class="underline">ペルソナデータ設定</a>を確かめるか、管理者に依頼してください。
             </p>
             {% endif %}
         </div>
 
-        <!-- 属性フィルタ -->
+        <!-- Attribute filters -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6 relative">
-            <!-- ローディングオーバーレイ -->
+            <!-- Loading overlay -->
             <div id="filter-overlay" class="hidden absolute inset-0 bg-gray-200/80 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
                 <div class="flex flex-col items-center gap-3 text-gray-600">
                     <svg class="animate-spin w-10 h-10" fill="none" viewBox="0 0 24 24">
@@ -121,7 +124,7 @@
 
             <input type="hidden" name="filters_json" id="filters_json_input" value="{}">
 
-            <!-- プレビュー -->
+            <!-- Preview -->
             <div class="mt-4">
                 <button type="button"
                         @click="previewFilters()"
@@ -142,20 +145,20 @@
             </div>
         </div>
 
-        <!-- ペルソナ数 -->
+        <!-- Number of personas -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <label class="block text-lg font-semibold text-gray-900 mb-2 flex items-center gap-2">
                 {{ icon_users("w-5 h-5 text-purple-600") }} 対象ペルソナ数
                 <span class="text-sm font-normal text-gray-500" x-text="personaCountLabel"></span>
             </label>
-            <input type="number" name="persona_count" value="100" min="100" :max="maxPersonaCount" required
+            <input type="number" name="persona_count" value="100" min="{{ min_personas }}" :max="maxPersonaCount" required
                    class="w-full border border-gray-300 rounded-md px-3 py-2 focus:ring-blue-500 focus:border-blue-500">
             <p class="text-xs text-gray-500 mt-1" x-show="hasImages">
-                ⚠️ 画像付きテンプレートは最大1,000人までです
+                ⚠️ 画像付きテンプレートは最大{{ '{:,}'.format(max_personas_with_images) }}人までです
             </p>
         </div>
 
-        <!-- 実行ボタン -->
+        <!-- Run button -->
         <div class="flex justify-end gap-3">
             <a href="/survey" class="bg-gray-200 text-gray-700 px-6 py-2 rounded-md hover:bg-gray-300 transition-colors">
                 キャンセル
@@ -172,7 +175,6 @@
             </button>
         </div>
     </form>
-    {% endif %}
 </div>
 {% endblock %}
 
@@ -180,28 +182,28 @@
 <script>
 function surveyStartForm() {
     return {
-        templateId: '',
+        templateId: {{ (selected_template or '') | tojson }},
         hasImages: false,
         datasourceCounts: {{ datasource_counts | tojson }},
         currentDatasource: document.querySelector('select[name="datasource"]')?.value || '',
+        minPersonas: {{ min_personas }},
+        maxPersonas: {{ max_personas }},
+        maxPersonasWithImages: {{ max_personas_with_images }},
         get maxPersonaCount() {
-            return this.hasImages ? 1000 : 10000;
+            return this.hasImages ? this.maxPersonasWithImages : this.maxPersonas;
         },
         get personaCountLabel() {
-            return this.hasImages ? '（100〜1,000）' : '（100〜10,000）';
+            return `（${this.minPersonas}〜${this.maxPersonaCount.toLocaleString('en-US')}）`;
         },
         init() {
-            // テンプレート選択時に画像の有無をチェック
+            // Whether the selected template has images (data-has-images on the option; readable even after switching tabs)
             this.$watch('templateId', (value) => {
-                if (value) {
-                    const templates = {{ templates_dict | tojson }};
-                    const selected = templates.find(t => t.id === value);
-                    this.hasImages = selected && selected.images && selected.images.length > 0;
-                }
+                const option = value ? document.querySelector(`#start-template option[value="${CSS.escape(value)}"]`) : null;
+                this.hasImages = !!option && option.dataset.hasImages === '1';
             });
         },
         collectFilters() {
-            // DOM上のフィルタ入力から値を収集
+            // Collect values from the filter inputs in the DOM
             const filters = {};
             document.querySelectorAll('#filter-fields .filter-input').forEach(el => {
                 const name = el.dataset.filterName;

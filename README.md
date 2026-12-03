@@ -9,11 +9,18 @@
 ### AWS 上へのデプロイ
 
 - [AWS CDK を利用したデプロイ手順](./cdk/README.md)
-- [AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)
+- [閉域構成でのデプロイ手順](./docs/closed_network.md)
+- [AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)（準備中）
 
 ### バージョン更新
 
 最新のコードを取り込んで再デプロイする場合は [更新時の再デプロイ](./cdk/README.md#更新時の再デプロイ) を参照してください。
+
+v0（v0.19.x 以前）から v1.x 系へ上げる場合は、再デプロイではなく v1 を新しくデプロイしてデータを移します。[移行ガイド](./docs/migration_v0_to_v1.md) を参照してください。
+
+### 環境の削除
+
+`./destroy.sh` でスタックを削除します。詳しくは [環境の削除](./cdk/README.md#環境の削除)（閉域構成は [閉域構成ガイド](./docs/closed_network.md#環境の削除)）を参照してください。
 
 ### ローカル開発
 
@@ -37,16 +44,16 @@ AIペルソナとの議論・対話を通じてインサイトを発見します
 | モード | 処理時間 | ペルソナ数 | 特徴 |
 |--------|---------|-----------|------|
 | 簡易議論 | 3-5分 | 2-5体 | 高速な意見収集 |
-| しっかり議論 | 5-15分 | 2-5体 | エージェント駆動の深い議論。 |
-| インタビュー | リアルタイム | 1-5体 | ペルソナとの直接チャット。 |
+| しっかり議論 | 5-15分 | 2-5体 | エージェント駆動の深い議論 |
+| インタビュー | リアルタイム | 1-5体 | ペルソナとの直接チャット |
 
 ### アンケート調査
 
-数百〜数千のAIペルソナに大規模アンケートを実施します。
+最大1万人のAIペルソナに大規模アンケートを実施します。
 
 | ステップ | 機能 | 概要 |
 |---------|------|------|
-| 1 | **ペルソナデータ設定** | オープンデータセット（Nemotron）のDLやカスタムデータセットリスト（CSV）のアップロード |
+| 1 | **ペルソナデータ設定** | オープンデータセットのDLやカスタムデータセットリスト（CSV）のアップロード |
 | 2 | **テンプレート管理** | 選択式・自由記述・スケール評価の質問作成、画像添付、AIチャットでの設問ドラフト自動生成 |
 | 3 | **アンケート開始** | ペルソナデータソース選択、属性フィルタ、サンプリング数、アンケートジョブ開始 |
 | 4 | **結果表示** | CSVダウンロード、ビジュアル分析（棒グラフ）、AIインサイトレポート生成 |
@@ -62,25 +69,8 @@ AIペルソナとの議論・対話を通じてインサイトを発見します
 | カテゴリ | 技術 |
 |---------|------|
 | 言語・フレームワーク | Python 3.13, FastAPI, htmx, Jinja2, Tailwind CSS, Alpine.js |
-| AI | Amazon Bedrock (Claude Sonnet 5 / Haiku 4.5), Strands Agent SDK |
-| インフラ | AWS CDK (TypeScript), ECS Express Mode, CloudFront, Lambda@Edge, WAF, ECR, Cognito |
-
-
-## オプション
-
-### ペルソナベースモデルの追加
-
-しっかり議論・インタビューモードでは、デフォルトのClaude Haiku 4.5 / Claude Sonnet 5に加えて、以下モデルをペルソナ・ファシリテータ毎に選択ができます。
-- GPT-5.6 Terra
-- GPT-5.6 Luna
-- Gemma 4 31B
-
-
-オプションの有効化（デフォルトは表示されず、以下の方法で有効化した場合のみ画面上でモデル選択に表示されます。）
-- CDKデプロイ時: `parameters.ts` で `enableAdditionalPersonaModels: true` を設定
-- CloudShellスクリプトデプロイ時: `./deploy.sh --enable-additional-persona-models`
-
-詳細は [CDKデプロイガイド](cdk/README.md#パラメータ) と [ユーザーガイド](docs/user_guide.md#技術的な質問) を参照してください。
+| AI | Amazon Bedrock (Claude Sonnet 5.5 / Haiku 5.5 / Haiku 4.5), Strands Agent SDK |
+| インフラ | AWS CDK (TypeScript), ECS Fargate, ALB, CloudFront, WAF, Cognito, DynamoDB, Step Functions |
 
 ### 他ソリューションとの連携
 
@@ -89,17 +79,20 @@ AI ペルソナシステムは、他の AWS ソリューションと連携する
 | 連携先 | 概要 | 詳細 |
 |--------|------|------|
 | [sample-text2sql-agent](https://github.com/aws-samples/sample-text2sql-agent) | 自社の業務知識を持ったデータ分析エージェントと連携し、多様な業務データに基づいたペルソナ生成やディスカッションレポートの作成が可能に | [連携ガイド](docs/data_agent_integration.md) |
-| [Amazon Quick](https://aws.amazon.com/jp/quick/) | AI ペルソナシステムの主要機能（ペルソナ生成、議論シミュレーション、インサイト生成）を MCP ツールとして利用する AIエージェントを構築し、リサーチ業務を高度化 | [連携ガイド](docs/remote_mcp_setup.md#amazon-quick-との連携) |
 
 ## ドキュメント
 
 | 対象 | ドキュメント |
 |------|------------|
 | ユーザー向け | [ユーザーガイド](docs/user_guide.md)  |
+| ユーザー向け | [ペルソナの高度な生成機能活用ガイド](docs/advanced_generation_guide.md) |
 | 開発者向け | [CDKデプロイガイド](cdk/README.md) |
+| 開発者向け | [閉域構成ガイド](docs/closed_network.md) |
+| 管理者向け | [利用者・ロール・グループの管理](docs/user_management.md) |
+| 管理者向け | [移行ガイド](docs/migration_v0_to_v1.md) |
 | 開発者向け | [ローカル開発ガイド](docs/local_development.md) |
 | 共通 | [データ分析エージェント連携ガイド](docs/data_agent_integration.md) |
-| 共通 | [AI ペルソナ MCP Server 設定ガイド](docs/remote_mcp_setup.md) |
+| 共通 | [AI ペルソナ MCP Server 設定ガイド](docs/remote_mcp_setup.md)（v1.0.0 では未対応） |
 | 共通 | [AWS コスト試算例](docs/cost_estimation.md) |
 
 ## トラブルシューティング

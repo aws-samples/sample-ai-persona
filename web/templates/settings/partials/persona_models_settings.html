@@ -1,0 +1,46 @@
+{#
+  GPT model section of the settings screen.
+  Arguments:
+    view  ... PersonaModelSectionView (current value, version, last updater)
+    error ... message for an input error (400) or a version conflict (409); shown inside the section
+#}
+{%- set s = view.setting -%}
+<form hx-post="/settings/persona-models"
+      hx-target="#persona-models-settings"
+      hx-swap="innerHTML"
+      data-testid="persona-models-form"
+      class="space-y-5">
+    {% if error %}
+    <div role="alert"
+         data-testid="{{ 'persona-models-conflict' if view.notice == 'conflict' else 'persona-models-error' }}"
+         class="text-sm text-red-700 bg-red-50 border border-red-200 rounded-md p-3">{{ error }}</div>
+    {% endif %}
+    <input type="hidden" name="version" value="{{ s.version }}">
+
+    <div x-data="{ on: {{ 'true' if s.allow_gpt else 'false' }} }" class="flex items-start gap-3">
+        <input type="hidden" name="allow_gpt" :value="on ? 'true' : ''" value="{{ 'true' if s.allow_gpt else '' }}">
+        <button type="button" role="switch" id="persona-models-allow-gpt"
+                aria-checked="{{ 'true' if s.allow_gpt else 'false' }}"
+                :aria-checked="on.toString()"
+                aria-describedby="persona-models-allow-gpt-help"
+                data-testid="persona-models-allow-gpt"
+                @click="on = !on"
+                class="mt-0.5 inline-flex items-center gap-2 px-3 py-1 rounded-full border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                :class="on ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-400 text-gray-800'">
+            <span x-text="on ? 'ON' : 'OFF'">{{ 'ON' if s.allow_gpt else 'OFF' }}</span>
+            <span class="sr-only">GPT モデルを選べるようにする</span>
+        </button>
+        <div>
+            <label for="persona-models-allow-gpt" class="text-sm font-medium text-gray-800">GPT モデルを選べるようにする</label>
+            <p id="persona-models-allow-gpt-help" class="text-xs text-gray-600">ON にすると、全員がモデルの選択肢から GPT-6.1 Terra と GPT-6 Luna を選べます。</p>
+        </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-4">
+        <button type="submit" data-testid="persona-models-save"
+                class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors text-sm">保存</button>
+        <p class="text-xs text-gray-600" data-testid="persona-models-updated">
+            {% if s.updated_at %}最終更新者: {{ view.updated_by_name or "管理者" }}（{{ s.updated_at[:16] | replace("T", " ") }}）{% else %}まだ保存されていません{% endif %}
+        </p>
+    </div>
+</form>

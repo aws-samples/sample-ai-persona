@@ -106,6 +106,13 @@ flowchart TD
   （例: `SEGMENT_CSV_URL_MISSING` は名前に `MISSING` を含むが内部要因なので `TRANSIENT`、
   `FILE_DELETE_NOT_ALLOWED` は入力修正で解決しないので `VALIDATION` ではない）
 - `UNKNOWN` は `TRANSIENT`。未分類の失敗が「入力を直せば解決する」ように見えてはならない
+- **待つ・確かめる・やり直すで解決するものは `TRANSIENT`。** 競合（版の条件に負けた、すでに実行中、終わった処理への操作）や
+  一時的に操作できない状態は、入力を直しても解決しない。分類は `ErrorCode` の定義で行い、競合を 409 で返すコードの集合は
+  Router が持つ
+- **既存のコードを `context` で使い分けられるときは、新しいコードを増やさない。** 文言だけが違う場合は
+  `context["reason"]` / `context["limit"]` などの安定キーで分ける（フィールド単位のバリデーションと同じ考え方）
+- **利用者に見せてよいのは件数・上限値までで、ID・名前は載せない。** 権限の有無で資源の存在が分かる応答にしない
+  （権限がないときと存在しないときは同じコードにする）
 - **同じ事象でも、利用者が取れる行動が違えばコードを分ける。** 例: 件数不足はフィルタありなら
   「条件を緩める」（`SURVEY_AVAILABLE_PERSONAS_TOO_FEW`）、フィルタなしなら「データセットを変える」
   （`SURVEY_DATASET_TOO_FEW_ROWS`）。行動につながらない案内は VALIDATION の意味を失わせる
@@ -170,6 +177,16 @@ except PersonaManagerError as e:
 - **変更系（POST/PUT/DELETE）の `except Exception`（総称ハンドラ）はエラーパーシャルを返してはならない。**
   コードを持たない例外は TRANSIENT に落ちるため `toast_response()` を使う
   （`TestGenericExceptionsDoNotReplaceContent` が機械検査する）
+- **例外: リソースが見つからない 9 コードのトーストは固定文言「ページが見つかりません」にする**（v1.0.0 U3、M11、NFR1.9）。
+  `toast_response()` は、コードが `UNIFIED_NOT_FOUND_TOAST_CODES`（`PERSONA_NOT_FOUND`・`DISCUSSION_NOT_FOUND`・
+  `DISCUSSION_DOCUMENT_NOT_FOUND`・`REPORT_NOT_FOUND`・`INTERVIEW_SESSION_NOT_FOUND`・`SURVEY_NOT_FOUND`・
+  `SURVEY_TEMPLATE_NOT_FOUND`・`DATASET_NOT_FOUND`・`JOB_NOT_FOUND`）に入っていれば、カタログの資源別の文言ではなく
+  `NOT_FOUND_TOAST_MESSAGE` を出す。読めないときと存在しないときでトーストが同じになるため（約束 C5）。
+  変えるのはトーストだけで、カタログ（`user_message_for()`）・JSON API の `detail`・`error_banner.html` の文言は
+  資源別のまま。行動が違う残りの `ErrorKind.NOT_FOUND`（まだできていない、設定がない、内部の失敗、JSON API など）は
+  `DISTINCT_NOT_FOUND_TOAST_CODES` に入れて今の文言を保つ。新しい NOT_FOUND のコードはどちらかの集合に入れるまで
+  `tests/unit/test_error_messages.py` が失敗する。画面遷移の 404 は `partials/error_page.html` が理由を区別しない
+  1 つの見出しと本文（M11）を出し、渡された `error` は表示しない
 
 ---
 

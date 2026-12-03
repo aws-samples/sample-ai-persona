@@ -1,20 +1,25 @@
-"""PersonaManager の単体テスト（欠落メソッド分）"""
+"""Unit tests for PersonaManager (previously missing methods)."""
 
 import pytest
 
 from src.models.errors import ErrorCode
 from tests.error_helpers import raises_code
 from unittest.mock import Mock, patch
+from dataclasses import replace
 
 from src.managers.persona_manager import PersonaManager, PersonaManagerError
-from src.models.dataset import Dataset, DatasetColumn
+from src.models.authz import Principal, Role
+from src.models.errors import AccessDeniedError, CodedError
 from src.models.persona import Persona
+
+#: The user who saves and edits in these tests (owner of the personas).
+OWNER = Principal("sub-owner", frozenset({Role.MEMBER}))
 
 
 @pytest.fixture
 def mock_db():
     mock = Mock()
-    mock.get_persona.return_value = Persona.create_new(
+    mock.get.return_value = Persona.create_new(
         name="テスト",
         age=30,
         occupation="会社員",
@@ -28,17 +33,17 @@ def mock_db():
 
 @pytest.fixture
 def manager(mock_db):
-    return PersonaManager(database_service=mock_db)
+    return PersonaManager(persona_store=mock_db)
 
 
 class TestGeneratePersonas:
-    """PersonaGenerationManager.generate_and_cache のバリデーションテスト"""
+    """Validation tests for PersonaGenerationManager.generate."""
 
     @pytest.fixture
     def gen_manager(self):
         from src.managers.persona_generation_manager import PersonaGenerationManager
 
-        return PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        return PersonaGenerationManager(agent_service=Mock())
 
     def test_invalid_count_zero(self, gen_manager):
         from src.managers.persona_generation_manager import (
@@ -48,7 +53,9 @@ class TestGeneratePersonas:
         with raises_code(
             PersonaGenerationManagerError, ErrorCode.GENERATION_PERSONA_COUNT_INVALID
         ):
-            gen_manager.generate_and_cache([], "interview", 0)
+            gen_manager.generate(
+                OWNER, file_contents=[], data_type="interview", persona_count=0
+            )
 
     def test_invalid_count_over_10(self, gen_manager):
         from src.managers.persona_generation_manager import (
@@ -58,7 +65,9 @@ class TestGeneratePersonas:
         with raises_code(
             PersonaGenerationManagerError, ErrorCode.GENERATION_PERSONA_COUNT_INVALID
         ):
-            gen_manager.generate_and_cache([], "interview", 11)
+            gen_manager.generate(
+                OWNER, file_contents=[], data_type="interview", persona_count=11
+            )
 
     def test_no_files_raises(self, gen_manager):
         from src.managers.persona_generation_manager import (
@@ -68,7 +77,9 @@ class TestGeneratePersonas:
         with raises_code(
             PersonaGenerationManagerError, ErrorCode.GENERATION_FILES_REQUIRED
         ):
-            gen_manager.generate_and_cache([], "interview", 3)
+            gen_manager.generate(
+                OWNER, file_contents=[], data_type="interview", persona_count=3
+            )
 
     def test_dwh_empty_angle_raises(self, gen_manager):
         from src.managers.persona_generation_manager import (
@@ -79,10 +90,16 @@ class TestGeneratePersonas:
             PersonaGenerationManagerError,
             ErrorCode.GENERATION_DATA_DESCRIPTION_REQUIRED,
         ):
-            gen_manager.generate_and_cache([], "dwh", 3, data_description="")
+            gen_manager.generate(
+                OWNER,
+                file_contents=[],
+                data_type="dwh",
+                persona_count=3,
+                data_description="",
+            )
 
     def test_capacity_error_converted(self):
-        """Service層のGenerationCapacityErrorはPersonaGenerationCapacityErrorに変換される"""
+        """A Service-layer GenerationCapacityError is converted to PersonaGenerationCapacityError."""
         from src.managers.persona_generation_manager import (
             PersonaGenerationManager,
             PersonaGenerationCapacityError,
@@ -94,24 +111,25 @@ class TestGeneratePersonas:
         agent_service.run_persona_generation.side_effect = GenerationCapacityError(
             "生成するデータ量が大きすぎて処理しきれませんでした。"
         )
-        gen_manager = PersonaGenerationManager(
-            agent_service=agent_service, database_service=Mock()
-        )
+        gen_manager = PersonaGenerationManager(agent_service=agent_service)
 
         with pytest.raises(PersonaGenerationCapacityError):
-            gen_manager.generate_and_cache(
-                [(b"sample interview text", "interview.txt")], "interview", 10
+            gen_manager.generate(
+                OWNER,
+                file_contents=[(b"sample interview text", "interview.txt")],
+                data_type="interview",
+                persona_count=10,
             )
 
 
 class TestExtractFileTexts:
-    """PersonaGenerationManager._extract_file_texts の抽出後バリデーション"""
+    """Post-extraction validation of PersonaGenerationManager._extract_file_texts."""
 
     @pytest.fixture
     def gen_manager(self):
         from src.managers.persona_generation_manager import PersonaGenerationManager
 
-        return PersonaGenerationManager(agent_service=Mock(), database_service=Mock())
+        return PersonaGenerationManager(agent_service=Mock())
 
     def test_content_too_short_raises(self, gen_manager):
         from src.managers.persona_generation_manager import (
@@ -149,15 +167,15 @@ class TestExtractFileTexts:
 
 
 class TestSavePersona:
-    """save_persona のテスト"""
+    """Tests for save_persona."""
 
     @pytest.fixture
     def manager(self):
-        return PersonaManager(database_service=Mock())
+        return PersonaManager(persona_store=Mock())
 
     def test_none_persona_raises(self, manager):
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_INVALID):
-            manager.save_persona(None)
+            manager.save_persona(OWNER, None)
 
     def test_success(self, manager):
         persona = Persona.create_new(
@@ -169,13 +187,12 @@ class TestSavePersona:
             pain_points=["p"],
             goals=["g"],
         )
-        manager.database_service.save_persona.return_value = persona.id
-        result = manager.save_persona(persona)
+        result = manager.save_persona(OWNER, persona)
         assert result == persona.id
-        manager.database_service.save_persona.assert_called_once()
+        manager._personas.put_new.assert_called_once()
 
     def test_db_error(self, manager):
-        from src.services.database_service import DatabaseError
+        from src.services.stores.persona_store import PersonaStoreError
 
         persona = Persona.create_new(
             name="テスト",
@@ -186,77 +203,65 @@ class TestSavePersona:
             pain_points=["p"],
             goals=["g"],
         )
-        manager.database_service.save_persona.side_effect = DatabaseError("DB down")
+        manager._personas.put_new.side_effect = PersonaStoreError("DB down")
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
 
-class TestGetPersona:
-    """get_persona のテスト"""
+class TestGetPersonasForUse:
+    """get_personas_for_use (starting a discussion or interview).
+
+    ParticipantReader decides on the participants before the bodies are read. The
+    unchecked read (get_persona_unchecked) was removed. The check in get_persona,
+    which takes the user, is verified in test_persona_manager_bindings.py.
+    """
 
     @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
+    def world(self):
+        from tests.unit.discussion_world import World
 
-    def test_empty_id_raises(self, manager):
+        return World()
+
+    @pytest.fixture
+    def manager(self, world):
+        return PersonaManager(persona_store=Mock(), participants=world.participants)
+
+    def test_readable_personas_in_order(self, manager, world):
+        from tests.unit.discussion_world import OWNER as RUNNER
+
+        personas = manager.get_personas_for_use(RUNNER, ["p2", "p1"])
+        assert [p.id for p in personas] == ["p2", "p1"]
+
+    def test_one_unreadable_persona_stops_all(self, manager, world):
+        from tests.unit.discussion_world import OWNER as RUNNER
+
+        with raises_code(CodedError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.get_personas_for_use(RUNNER, ["p1", "p3"])
+        world.bodies.get_many.assert_not_called()
+
+    def test_missing_persona_is_not_found(self, manager):
+        from tests.unit.discussion_world import OWNER as RUNNER
+
+        with raises_code(CodedError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.get_personas_for_use(RUNNER, ["p1", "nonexistent"])
+
+    def test_no_ids_is_invalid(self, manager):
+        from tests.unit.discussion_world import OWNER as RUNNER
+
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_ID_INVALID):
-            manager.get_persona("")
+            manager.get_personas_for_use(RUNNER, ["", " "])
 
-    def test_found(self, manager):
-        persona = Persona.create_new(
-            name="X",
-            age=20,
-            occupation="Y",
-            background="Z",
-            values=[],
-            pain_points=[],
-            goals=[],
-        )
-        manager.database_service.get_persona.return_value = persona
-        result = manager.get_persona("p1")
-        assert result == persona
+    def test_ai_execute_comes_before_the_personas(self, manager, world):
+        """Without permission, 403 without revealing whether the persona exists."""
+        from tests.unit.discussion_world import NO_ROLE
 
-    def test_not_found(self, manager):
-        manager.database_service.get_persona.return_value = None
-        result = manager.get_persona("p1")
-        assert result is None
-
-    def test_db_error(self, manager):
-        from src.services.database_service import DatabaseError
-
-        manager.database_service.get_persona.side_effect = DatabaseError("fail")
-        with pytest.raises(PersonaManagerError):
-            manager.get_persona("p1")
-
-
-class TestGetAllPersonas:
-    """get_all_personas のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_success(self, manager):
-        manager.database_service.get_all_personas.return_value = (["p1", "p2"], None)
-        personas, cursor = manager.get_all_personas()
-        assert personas == ["p1", "p2"]
-        assert cursor is None
-
-    def test_with_cursor(self, manager):
-        manager.database_service.get_all_personas.return_value = (["p3"], {"id": "x"})
-        personas, cursor = manager.get_all_personas(cursor={"id": "prev"})
-        assert cursor == {"id": "x"}
-
-    def test_db_error(self, manager):
-        from src.services.database_service import DatabaseError
-
-        manager.database_service.get_all_personas.side_effect = DatabaseError("fail")
-        with pytest.raises(PersonaManagerError):
-            manager.get_all_personas()
+        with pytest.raises(AccessDeniedError):
+            manager.get_personas_for_use(NO_ROLE, ["nonexistent"])
+        assert world.personas.calls == 0
 
 
 class TestEditPersona:
-    """update_persona のテスト"""
+    """Tests for update_persona (edits as the owner; decisions are in test_persona_manager_sharing)."""
 
     @pytest.fixture
     def manager(self):
@@ -269,118 +274,93 @@ class TestEditPersona:
             values=["v"],
             pain_points=["p"],
             goals=["g"],
-        )
-        mock_db.get_persona.return_value = persona
-        mock_db.update_persona.return_value = True
-        return PersonaManager(database_service=mock_db)
+        ).owned_by(OWNER.sub)
+        mock_db.get.return_value = persona
+        mock_db.update_editable.return_value = True
+        return PersonaManager(persona_store=mock_db, resource_sharing=Mock())
 
     def test_empty_id_raises(self, manager):
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_ID_INVALID):
-            manager.update_persona("")
+            manager.update_persona(OWNER, "")
 
     def test_persona_not_found(self, manager):
-        manager.database_service.get_persona.return_value = None
-        result = manager.update_persona("p1", name="新名前")
-        assert result is None
+        manager._personas.get.return_value = None
+        with raises_code(CodedError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.update_persona(OWNER, "p1", name="新名前")
 
     def test_success(self, manager):
-        result = manager.update_persona("p1", name="新名前")
-        assert result is not None
+        result = manager.update_persona(OWNER, "p1", name="新名前")
         assert result.name == "新名前"
-        manager.database_service.update_persona.assert_called_once()
+        manager._personas.update_editable.assert_called_once()
 
-    def test_update_failure_raises(self, manager):
-        manager.database_service.update_persona.return_value = False
-        with raises_code(PersonaManagerError, ErrorCode.PERSONA_UPDATE_FAILED):
-            manager.update_persona("p1", name="新名前")
+    def test_deleted_while_editing_is_not_found(self, manager):
+        manager._personas.update_editable.return_value = False
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.update_persona(OWNER, "p1", name="新名前")
+
+    def test_validation_error_is_kept(self, manager):
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_FIELD_REQUIRED):
+            manager.update_persona(OWNER, "p1", name=" ")
+
+    def test_db_error(self, manager):
+        manager._personas.update_editable.side_effect = RuntimeError("down")
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
+            manager.update_persona(OWNER, "p1", name="新名前")
+
+    def test_read_error(self, manager):
+        manager._personas.get.side_effect = RuntimeError("down")
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
+            manager.update_persona(OWNER, "p1", name="新名前")
+
+    def test_other_member_cannot_edit(self, manager):
+        shared = replace(
+            manager._personas.get.return_value,
+            shared_group_ids=frozenset({"sales"}),
+        )
+        manager._personas.get.return_value = shared
+        member = Principal("sub-other", frozenset({Role.MEMBER}), frozenset({"sales"}))
+        with pytest.raises(AccessDeniedError):
+            manager.update_persona(member, "p1", name="新名前")
 
 
 class TestDeletePersona:
-    """delete_persona のテスト"""
+    """Tests for delete_persona (goes through ResourceSharing.delete_with_shares)."""
 
     @pytest.fixture
     def manager(self):
-        return PersonaManager(database_service=Mock())
+        return PersonaManager(persona_store=Mock(), resource_sharing=Mock())
 
     def test_empty_id_raises(self, manager):
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_ID_INVALID):
-            manager.delete_persona("")
+            manager.delete_persona(OWNER, "")
 
     def test_success(self, manager):
-        manager.database_service.delete_persona_returning_old.return_value = (
-            Persona.create_new(
-                name="n",
-                age=30,
-                occupation="o",
-                background="b",
-                values=["v"],
-                pain_points=["p"],
-                goals=["g"],
-            )
-        )
-        assert manager.delete_persona("p1") is True
+        manager._resource_sharing.delete_with_shares.return_value = {"id": "p1"}
+        assert manager.delete_persona(OWNER, "p1") is True
 
     def test_not_found(self, manager):
-        manager.database_service.delete_persona_returning_old.return_value = None
-        assert manager.delete_persona("p1") is False
+        manager._resource_sharing.delete_with_shares.return_value = None
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_NOT_FOUND):
+            manager.delete_persona(OWNER, "p1")
 
-    def test_db_error(self, manager):
-        from src.services.database_service import DatabaseError
+    def test_unexpected_error(self, manager):
+        manager._resource_sharing.delete_with_shares.side_effect = RuntimeError("x")
+        with raises_code(PersonaManagerError, ErrorCode.PERSONA_OPERATION_FAILED):
+            manager.delete_persona(OWNER, "p1")
 
-        manager.database_service.delete_persona_returning_old.side_effect = (
-            DatabaseError("fail")
+    def test_coded_error_passes_through(self, manager):
+        manager._resource_sharing.delete_with_shares.side_effect = CodedError(
+            "x", code=ErrorCode.PERSONA_OPERATION_FAILED
         )
-        with pytest.raises(PersonaManagerError):
-            manager.delete_persona("p1")
-
-
-class TestSearchPersonas:
-    """search_personas のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        mock_db = Mock()
-        personas = [
-            Persona.create_new(
-                name="田中花子",
-                age=30,
-                occupation="マーケター",
-                background="東京在住",
-                values=[],
-                pain_points=[],
-                goals=[],
-            ),
-            Persona.create_new(
-                name="佐藤太郎",
-                age=40,
-                occupation="エンジニア",
-                background="大阪在住",
-                values=[],
-                pain_points=[],
-                goals=[],
-            ),
-        ]
-        mock_db.get_all_personas.return_value = (personas, None)
-        return PersonaManager(database_service=mock_db)
-
-
-class TestPersonaCount:
-    """get_persona_count / persona_exists のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_count(self, manager):
-        manager.database_service.get_persona_count.return_value = 5
-        assert manager.get_persona_count() == 5
+        with raises_code(CodedError, ErrorCode.PERSONA_OPERATION_FAILED):
+            manager.delete_persona(OWNER, "p1")
 
 
 # --- Lines 306-542: _validate_persona_for_save, KB/Dataset bindings ---
 
 
 def _valid_persona(**overrides):
-    """バリデーションを通る最小限のペルソナを返すヘルパー"""
+    """Helper returning the minimal persona that passes validation."""
     defaults = dict(
         name="テスト太郎",
         age=30,
@@ -396,91 +376,91 @@ def _valid_persona(**overrides):
 
 @pytest.mark.unit
 class TestValidatePersonaForSave:
-    """_validate_persona_for_save のバリデーションを save_persona 経由でテスト"""
+    """Test _validate_persona_for_save through save_persona."""
 
     @pytest.fixture
     def manager(self):
         mock_db = Mock()
-        mock_db.save_persona.return_value = "id-123"
-        return PersonaManager(database_service=mock_db)
+        mock_db.put_new.return_value = None
+        return PersonaManager(persona_store=mock_db)
 
-    # --- 必須フィールド ---
+    # --- Required fields ---
 
     def test_empty_name_raises(self, manager):
         persona = _valid_persona(name="")
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_REQUIRED, field="name"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_whitespace_name_raises(self, manager):
         persona = _valid_persona(name="   ")
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_REQUIRED, field="name"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_age_none_raises(self, manager):
         persona = _valid_persona()
         persona.age = None
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AGE_OUT_OF_RANGE):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_age_negative_raises(self, manager):
         persona = _valid_persona(age=-1)
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AGE_OUT_OF_RANGE):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_age_over_150_raises(self, manager):
         persona = _valid_persona(age=151)
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_AGE_OUT_OF_RANGE):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_occupation_raises(self, manager):
         persona = _valid_persona(occupation="")
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_REQUIRED, field="occupation"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_background_raises(self, manager):
         persona = _valid_persona(background="")
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_REQUIRED, field="background"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- リストフィールド（空リスト）---
+    # --- List fields (empty list) ---
 
     def test_empty_values_raises(self, manager):
         persona = _valid_persona(values=[])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_EMPTY, field="values"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_pain_points_raises(self, manager):
         persona = _valid_persona(pain_points=[])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_EMPTY, field="pain_points"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_goals_raises(self, manager):
         persona = _valid_persona(goals=[])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_EMPTY, field="goals"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- リストフィールド（空文字項目）---
+    # --- List fields (empty string items) ---
 
     def test_empty_string_in_values_raises(self, manager):
         persona = _valid_persona(values=["valid", ""])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_HAS_EMPTY_ITEM, field="values"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_string_in_pain_points_raises(self, manager):
         persona = _valid_persona(pain_points=["valid", "  "])
@@ -489,16 +469,16 @@ class TestValidatePersonaForSave:
             ErrorCode.PERSONA_LIST_HAS_EMPTY_ITEM,
             field="pain_points",
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_string_in_goals_raises(self, manager):
         persona = _valid_persona(goals=["valid", ""])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_HAS_EMPTY_ITEM, field="goals"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- 文字数上限 ---
+    # --- Length limits ---
 
     def test_name_over_100_chars_raises(self, manager):
         persona = _valid_persona(name="あ" * 101)
@@ -508,79 +488,79 @@ class TestValidatePersonaForSave:
             field="name",
             max_length=100,
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_occupation_over_200_chars_raises(self, manager):
         persona = _valid_persona(occupation="あ" * 201)
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_TOO_LONG, max_length=200
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_background_over_2000_chars_raises(self, manager):
         persona = _valid_persona(background="あ" * 2001)
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_FIELD_TOO_LONG, max_length=2000
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- リスト項目数上限 ---
+    # --- List item count limits ---
 
     def test_values_over_10_items_raises(self, manager):
         persona = _valid_persona(values=[f"v{i}" for i in range(11)])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_TOO_MANY_ITEMS, max_items=10
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_pain_points_over_10_items_raises(self, manager):
         persona = _valid_persona(pain_points=[f"p{i}" for i in range(11)])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_TOO_MANY_ITEMS, max_items=10
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_goals_over_10_items_raises(self, manager):
         persona = _valid_persona(goals=[f"g{i}" for i in range(11)])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_TOO_MANY_ITEMS, max_items=10
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- 性別バリデーション ---
+    # --- Gender validation ---
 
     def test_invalid_gender_raises(self, manager):
         persona = _valid_persona(gender="invalid_gender")
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_GENDER_INVALID):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_valid_gender_passes(self, manager):
         persona = _valid_persona(gender="male")
-        result = manager.save_persona(persona)
-        assert result == "id-123"
+        result = manager.save_persona(OWNER, persona)
+        assert result == persona.id
 
     def test_none_gender_passes(self, manager):
         persona = _valid_persona(gender=None)
-        result = manager.save_persona(persona)
-        assert result == "id-123"
+        result = manager.save_persona(OWNER, persona)
+        assert result == persona.id
 
-    # --- 国コードバリデーション ---
+    # --- Country code validation ---
 
     @patch("src.managers.persona_manager.country_service")
     def test_invalid_country_raises(self, mock_cs, manager):
         mock_cs.is_valid_country.return_value = False
         persona = _valid_persona(country="XX")
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_COUNTRY_INVALID):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     @patch("src.managers.persona_manager.country_service")
     def test_valid_country_passes(self, mock_cs, manager):
         mock_cs.is_valid_country.return_value = True
         persona = _valid_persona(country="JP")
-        result = manager.save_persona(persona)
-        assert result == "id-123"
+        result = manager.save_persona(OWNER, persona)
+        assert result == persona.id
 
-    # --- 都市バリデーション ---
+    # --- City validation ---
 
     def test_city_over_100_chars_raises(self, manager):
         persona = _valid_persona(city="あ" * 101)
@@ -590,9 +570,9 @@ class TestValidatePersonaForSave:
             field="city",
             max_length=100,
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
-    # --- タグバリデーション ---
+    # --- Tag validation ---
 
     def test_tags_over_20_items_raises(self, manager):
         persona = _valid_persona(tags=[f"tag{i}" for i in range(21)])
@@ -602,14 +582,14 @@ class TestValidatePersonaForSave:
             field="tags",
             max_items=20,
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_empty_tag_raises(self, manager):
         persona = _valid_persona(tags=["valid", ""])
         with raises_code(
             PersonaManagerError, ErrorCode.PERSONA_LIST_HAS_EMPTY_ITEM, field="tags"
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_tag_over_50_chars_raises(self, manager):
         persona = _valid_persona(tags=["あ" * 51])
@@ -619,178 +599,18 @@ class TestValidatePersonaForSave:
             field="tags",
             max_length=50,
         ):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_tag_with_comma_raises(self, manager):
         persona = _valid_persona(tags=["tag,with,comma"])
         with raises_code(PersonaManagerError, ErrorCode.PERSONA_TAG_COMMA_NOT_ALLOWED):
-            manager.save_persona(persona)
+            manager.save_persona(OWNER, persona)
 
     def test_valid_tags_passes(self, manager):
         persona = _valid_persona(tags=["タグ1", "タグ2"])
-        result = manager.save_persona(persona)
-        assert result == "id-123"
+        result = manager.save_persona(OWNER, persona)
+        assert result == persona.id
 
 
-@pytest.mark.unit
-class TestGetKBBinding:
-    """get_kb_binding のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_binding_exists_and_kb_exists(self, manager):
-        mock_binding = Mock(id="b1", kb_id="kb1")
-        mock_kb = Mock(id="kb1")
-        manager.database_service.get_all_knowledge_bases.return_value = [mock_kb]
-        manager.database_service.get_kb_binding_by_persona.return_value = mock_binding
-        manager.database_service.get_knowledge_base.return_value = mock_kb
-
-        kbs, binding = manager.get_kb_binding("p1")
-        assert kbs == [mock_kb]
-        assert binding == mock_binding
-        manager.database_service.delete_kb_binding.assert_not_called()
-
-    def test_binding_exists_but_kb_missing_deletes_binding(self, manager):
-        mock_binding = Mock(id="b1", kb_id="kb-gone")
-        manager.database_service.get_all_knowledge_bases.return_value = []
-        manager.database_service.get_kb_binding_by_persona.return_value = mock_binding
-        manager.database_service.get_knowledge_base.return_value = None
-
-        kbs, binding = manager.get_kb_binding("p1")
-        assert kbs == []
-        assert binding is None
-        manager.database_service.delete_kb_binding.assert_called_once_with("b1")
-
-    def test_no_binding(self, manager):
-        manager.database_service.get_all_knowledge_bases.return_value = [Mock()]
-        manager.database_service.get_kb_binding_by_persona.return_value = None
-
-        kbs, binding = manager.get_kb_binding("p1")
-        assert len(kbs) == 1
-        assert binding is None
-
-
-@pytest.mark.unit
-class TestCreateKBBinding:
-    """create_kb_binding のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_creates_binding_without_filters(self, manager):
-        result = manager.create_kb_binding("p1", "kb1")
-        assert result.persona_id == "p1"
-        assert result.kb_id == "kb1"
-        assert result.metadata_filters == {}
-        manager.database_service.save_kb_binding.assert_called_once()
-
-    def test_creates_binding_with_filters(self, manager):
-        filters = {"category": "tech"}
-        result = manager.create_kb_binding("p1", "kb1", metadata_filters=filters)
-        assert result.metadata_filters == {"category": "tech"}
-        manager.database_service.save_kb_binding.assert_called_once()
-
-
-@pytest.mark.unit
-class TestDeleteKBBinding:
-    """delete_kb_binding のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_delegates_to_db(self, manager):
-        manager.delete_kb_binding("b1")
-        manager.database_service.delete_kb_binding.assert_called_once_with("b1")
-
-
-@pytest.mark.unit
-class TestGetDatasetBindings:
-    """get_dataset_bindings のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_returns_datasets_and_bindings_map(self, manager):
-        mock_ds = Mock(id="ds1")
-        mock_binding = Mock(dataset_id="ds1")
-        manager.database_service.get_all_datasets.return_value = [mock_ds]
-        manager.database_service.get_bindings_by_persona.return_value = [mock_binding]
-
-        datasets, bindings_map = manager.get_dataset_bindings("p1")
-        assert datasets == [mock_ds]
-        assert bindings_map == {"ds1": mock_binding}
-
-    def test_empty_bindings(self, manager):
-        manager.database_service.get_all_datasets.return_value = [Mock()]
-        manager.database_service.get_bindings_by_persona.return_value = []
-
-        datasets, bindings_map = manager.get_dataset_bindings("p1")
-        assert len(datasets) == 1
-        assert bindings_map == {}
-
-
-@pytest.mark.unit
-class TestCreateDatasetBinding:
-    """create_dataset_binding のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_invalid_column_raises(self, manager):
-        dataset = Dataset.create_new(
-            name="テストDS",
-            description="テスト",
-            s3_path="s3://bucket/key",
-            columns=[DatasetColumn(name="user_id", data_type="string")],
-        )
-        manager.database_service.get_dataset.return_value = dataset
-
-        with raises_code(PersonaManagerError, ErrorCode.DATASET_COLUMN_NOT_FOUND):
-            manager.create_dataset_binding(
-                "p1", "ds1", key_name="invalid_col", key_value="v1"
-            )
-
-    def test_valid_column_saves_binding(self, manager):
-        dataset = Dataset.create_new(
-            name="テストDS",
-            description="テスト",
-            s3_path="s3://bucket/key",
-            columns=[DatasetColumn(name="user_id", data_type="string")],
-        )
-        manager.database_service.get_dataset.return_value = dataset
-
-        result = manager.create_dataset_binding(
-            "p1", "ds1", key_name="user_id", key_value="U123"
-        )
-        assert result.persona_id == "p1"
-        assert result.dataset_id == "ds1"
-        assert result.binding_keys == {"user_id": "U123"}
-        manager.database_service.save_binding.assert_called_once()
-
-    def test_no_key_saves_with_empty_binding_keys(self, manager):
-        result = manager.create_dataset_binding("p1", "ds1")
-        assert result.binding_keys == {}
-        manager.database_service.save_binding.assert_called_once()
-
-    def test_empty_key_name_saves_with_empty_binding_keys(self, manager):
-        result = manager.create_dataset_binding("p1", "ds1", key_name="", key_value="")
-        assert result.binding_keys == {}
-
-
-@pytest.mark.unit
-class TestDeleteDatasetBinding:
-    """delete_dataset_binding のテスト"""
-
-    @pytest.fixture
-    def manager(self):
-        return PersonaManager(database_service=Mock())
-
-    def test_delegates_to_db(self, manager):
-        manager.delete_dataset_binding("b1")
-        manager.database_service.delete_binding.assert_called_once_with("b1")
+# Binding create/list/delete (PersonaBindings) is verified together with the decisions in
+# tests/unit/test_persona_manager_bindings.py.

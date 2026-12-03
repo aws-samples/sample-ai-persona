@@ -1,0 +1,58 @@
+{#
+  Common dialog. Opening and closing, inert background, Tab cycling, Escape, moving and restoring focus, and showing a content load failure are all handled by Dialog in web/static/js/app.js.
+  Open state is expressed with the hidden attribute; Alpine's x-show is not used.
+
+  The dialog is not moved from where it is rendered (usually inside main), so the parent Alpine state and htmx relative selectors (find) that its content relies on keep working.
+
+  Arguments (optional ones with defaults come last):
+    id                ... dialog id; the heading is id-title
+    title             ... heading (h2)
+    describedby       ... id of the warning text element (optional)
+    content_url       ... URL whose content htmx loads on open (optional)
+    close_on_backdrop ... close on backdrop click; dialogs with input do not close
+    autoopen          ... open when inserted by htmx (for example dataset editing)
+    remove_on_close   ... remove the element when closed
+    close_on_success  ... close when an htmx request inside succeeds (stays open on failure)
+    panel_class       ... panel width (keeps the look of existing modals)
+#}
+{% macro dialog(id, title, describedby=None, content_url=None, close_on_backdrop=False, autoopen=False, remove_on_close=False, close_on_success=False, panel_class="max-w-md") -%}
+<div id="{{ id }}" data-dialog data-testid="{{ id }}" hidden
+     {%- if close_on_backdrop %} data-dialog-backdrop-close{% endif %}
+     {%- if autoopen %} data-dialog-autoopen{% endif %}
+     {%- if remove_on_close %} data-dialog-remove-on-close{% endif %}
+     {%- if close_on_success %} data-dialog-close-on-success{% endif %}>
+    <div data-dialog-backdrop class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+        <div role="dialog" aria-modal="true" aria-labelledby="{{ id }}-title"
+             {%- if describedby %} aria-describedby="{{ describedby }}"{% endif %}
+             data-dialog-panel
+             class="bg-white rounded-lg shadow-xl w-full mx-4 max-h-[90vh] overflow-y-auto whitespace-normal text-left {{ panel_class }}">
+            {#- The panel may be drawn inside a box that never wraps (a table row's buttons): it wraps on its own, and a long name without spaces breaks. -#}
+            <div class="p-6">
+                <div class="flex justify-between items-start gap-3 mb-4">
+                    <h2 id="{{ id }}-title" tabindex="-1" class="min-w-0 break-words text-lg font-semibold text-gray-900">{{ title }}</h2>
+                    <button type="button" data-dialog-close aria-label="閉じる" data-testid="{{ id }}-close-button"
+                            class="shrink-0 text-gray-500 hover:text-gray-700">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+                {%- if content_url %}
+                <div data-dialog-content hx-get="{{ content_url }}" hx-trigger="dialogLoad" hx-swap="innerHTML">
+                    <p class="text-sm text-gray-600">読み込み中...</p>
+                </div>
+                {%- endif %}
+                {%- if caller %}
+                {{ caller() }}
+                {%- endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{%- endmacro %}
+
+{# Button that opens a dialog. Dialog in app.js opens the target dialog on press and returns focus to this button when it closes. #}
+{% macro dialog_open_button(target, label, classes="") -%}
+<button type="button" aria-haspopup="dialog" data-dialog-open="{{ target }}"
+        data-testid="{{ target }}-open-button" class="{{ classes }}">{{ label }}</button>
+{%- endmacro %}

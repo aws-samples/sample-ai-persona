@@ -1,6 +1,10 @@
 """API tests - automatically marked with @pytest.mark.api"""
+
 import pytest
 from pathlib import Path
+
+# The moto world behind the survey / settings routers (tests/unit/survey_world.py)
+from tests.unit.survey_world import survey_world  # noqa: F401
 
 _THIS_DIR = str(Path(__file__).parent)
 

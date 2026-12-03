@@ -1,46 +1,87 @@
 #!/bin/bash
 ###############################################################################
-# AI Persona System - ワンクリックデプロイスクリプト（CloudShell版）
+# AI Persona System v1.0.0 - deploy script (CloudShell)
 #
-# AWS CloudShell環境で実行してください。
-# このスクリプトだけで、CDKの知識がなくてもAWSにデプロイできます。
+# Run in AWS CloudShell (ap-northeast-1). A single run builds the Stage AIPersonaDev
+# (Data, Edge and App stacks) from an empty environment.
 #
-# 使い方:
-#   1. CloudShellでリポジトリをクローン
-#      git clone https://github.com/aws-samples/sample-ai-persona.git
-#   2. cd sample-ai-persona
-#   3. chmod +x deploy.sh && ./deploy.sh
+#   1. cdk deploy AIPersonaDev/Data AIPersonaDev/Edge (Data, which holds the ECR, comes first)
+#   2. Build the container image and push it to the Data ECR (tag = short Git commit hash;
+#      skipped if the tag already exists)
+#   3. cdk deploy AIPersonaDev/App -c imageTag=<tag>
 #
-# オプション:
-#   --skip-memory    長期記憶機能（AgentCore Memory）をスキップ
-#   --skip-cognito   Cognito認証をスキップ
-#   --self-signup    Cognitoセルフサインアップを有効化
-#   --allowed-ips IPs WAF IP制限（カンマ区切りCIDR）
-#   --env ENV_NAME   環境名を指定（デフォルト: dev）
-#   --region REGION  リージョンを指定（デフォルト: us-east-1）
-#   --data-agent-arn ARN  データ分析エージェントのRuntime ARN
-#   --enable-mcp     MCP Gateway（AgentCore Gateway）を有効化
-#   --enable-additional-persona-models  追加ペルソナベースモデル（GPT-5.6 Terra/Luna、
-#                    Gemma 4 31B。Bedrock Mantle経由）の選択を有効化
-#   --disable-dataset-analysis  データセット構造化分析ツール(analyze_dataset)を無効化（既定: 有効）
+# Usage:
+#   git clone https://github.com/aws-samples/sample-ai-persona.git
+#   cd sample-ai-persona
+#   ./deploy.sh
+#
+# Options:
+#   --restart-app      Skip steps 1-3; replace the ECS tasks and wait for completion
+#                      (use after rewriting a Secrets Manager secret value, i.e. key rotation)
+#   --image-tag TAG    Skip step 2 and run step 3 with the image TAG already in ECR (for rollback)
+#   --region REGION    Region for Data and App (default: ap-northeast-1; Edge is always us-east-1)
+#   --inference-scope global|jp
+#                      Inference scope; affects only the Stage being deployed (public: -c inferenceScope=<value>,
+#                      --closed: -c closedInferenceScope=<value>). Defaults to inferenceScope in
+#                      parameters.ts, else global. To keep using jp, set it in parameters.ts (cdk/README.md)
+#   --allowed-ips CIDRS
+#                      IPv4 CIDRs (comma-separated) allowed through the CloudFront WAF; public Stage only
+#                      (-c allowedIpAddresses=<CIDRS>). Defaults to allowedIpAddresses in parameters.ts.
+#                      Pass it on every redeploy: leaving it out goes back to the parameters.ts value
+#   --allow-bpa-exclusion
+#                      When account-level VPC Block Public Access is on, exclude the internal ALB subnets
+#                      (-c vpcBpaExclusion=true) without asking. Without it the script asks first and
+#                      stops on anything but y. Public Stage only
+#
+# Closed network (Stage AIPersonaDevClosed; Data and App stacks; does not touch the public Stage):
+#   ./deploy.sh --closed --certificate-arn <ACM certificate ARN> --domain-name <FQDN> \
+#     [--allowed-cidrs <CIDR,CIDR>] [--create-test-environment] [--endpoint-az-count <1|2>] \
+#     [--create-resolver-endpoint --resolver-allowed-cidrs <internal DNS CIDR,CIDR>] \
+#     [--remove-resolver-endpoint]
+#   The script stops before changing AWS if the deployed App has a Resolver but
+#   --create-resolver-endpoint is missing, or the endpoints span 2 AZs but --endpoint-az-count is missing.
+#   1. cdk deploy AIPersonaDevClosed/Data (no us-east-1 bootstrap and no Edge)
+#   2. Push the image to the closed Data ECR  3. cdk deploy AIPersonaDevClosed/App -c imageTag=<tag>
+#   --image-tag, --restart-app and --region also work with --closed (they target the closed Stage).
+#   Without --certificate-arn and --domain-name, usage is printed and the script exits before touching AWS.
+#
+# Before running: pass the local checks (pytest, ruff, mypy, CDK checks) and run
+#   cd cdk && npx cdk diff 'AIPersonaDev/*' -c imageTag=<tag> [-c allowedIpAddresses=<CIDRS>] \
+#     [-c vpcBpaExclusion=true]
+#   (add the -c allowedIpAddresses part when deploying with --allowed-ips, and -c vpcBpaExclusion=true
+#   when VPC Block Public Access is on; without them the diff shows the IP restriction or the
+#   exclusions being removed)
+# to confirm no stateful resource is replaced.
+#
+# Does not touch v0 stacks (AIPersona-dev etc.). See the README for keeping v0 running.
 ###############################################################################
 set -euo pipefail
 
-# ===== 設定 =====
-ENV_NAME="dev"
-REGION="us-east-1"
-SKIP_MEMORY=false
-SKIP_COGNITO=false
-SELF_SIGNUP=false
+STAGE="AIPersonaDev"
+CLOSED_STAGE="AIPersonaDevClosed"
+REGION="ap-northeast-1"
+EDGE_REGION="us-east-1"
+RESTART_APP=false
+IMAGE_TAG_OVERRIDE=""
+UNSET_IMAGE_TAG="unset"
+CLOSED=false
+CERTIFICATE_ARN=""
+DOMAIN_NAME=""
+ALLOWED_CIDRS=""
+CREATE_TEST_ENVIRONMENT=false
+NEMOTRON_DATASET_KEY=""
+ENDPOINT_AZ_COUNT=""
+ENDPOINT_AZ_COUNT_GIVEN=false
+CREATE_RESOLVER_ENDPOINT=false
+RESOLVER_ALLOWED_CIDRS=""
+REMOVE_RESOLVER_ENDPOINT=false
+CLOSED_OPTION_GIVEN=""
+INFERENCE_SCOPE=""
+INFERENCE_SCOPE_GIVEN=false
 ALLOWED_IPS=""
-DATA_AGENT_ARN=""
-DATA_AGENT_REGION=""
-ENABLE_MCP=false
-ENABLE_ADDITIONAL_PERSONA_MODELS=false
-# データセット構造化分析ツール(analyze_dataset)は既定で有効。--disable-dataset-analysis で無効化。
-ENABLE_DATASET_ANALYSIS=true
+ALLOW_BPA_EXCLUSION=false
+BPA_EXCLUSION=false
 
-# カラー出力
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -52,454 +93,500 @@ log_warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 log_step()  { echo -e "\n${BLUE}========================================${NC}"; echo -e "${BLUE}  $1${NC}"; echo -e "${BLUE}========================================${NC}"; }
 
-# sedのインプレース編集（GNU sed / BSD sed 両対応）
-# BSD sed（macOS、FreeBSD等）では -i にバックアップ拡張子の引数が必須なため、
-# OSではなくsedの実装を判定して呼び分ける（--versionはGNU sedのみ成功する）
-sed_inplace() {
-  if sed --version > /dev/null 2>&1; then
-    sed -i "$@"
-  else
-    sed -i '' "$@"
-  fi
+usage() {
+  cat <<'USAGE'
+使い方: ./deploy.sh [オプション]
+  --restart-app      ①〜③をせず、ECS のタスクを入れ替えて完了を待つ
+                     （Secrets Manager の秘密の値を書き換えたあとに使う）
+  --image-tag TAG    イメージのビルドと送信をせず、ECR にある TAG で App をデプロイする
+                     （前の版に戻すときに使う）
+  --region REGION    Data・App のリージョン（既定: ap-northeast-1。Edge は常に us-east-1）
+  --inference-scope global|jp
+                     推論の範囲（デプロイする Stage だけに効く。--closed と一緒なら閉域だけ）。
+                     jp は国内（東京・大阪）の推論プロファイルだけを使う。
+                     省略時は parameters.ts の inferenceScope か global。jp を続けて使うなら
+                     parameters.ts に書く（付け忘れると global に戻る。cdk/README.md「推論の範囲」）
+  --allowed-ips CIDRS
+                     CloudFront の WAF で通してよい送り元の IPv4 CIDR（カンマ区切り。
+                     例 203.0.113.0/24,198.51.100.1/32）。それ以外からは 403 になる。公開の Stage だけ。
+                     省略時は parameters.ts の allowedIpAddresses（既定はなし）。再デプロイのたびに
+                     付ける（付け忘れると parameters.ts の値に戻り、既定では IP 制限が外れる）
+  --allow-bpa-exclusion
+                     アカウントの VPC Block Public Access がオンのとき、確認なしで内部 ALB の
+                     サブネットを除外にしてデプロイする（CloudFront の VPC オリジンに必要）。
+                     付けなければ、オンのときにデプロイしてよいかを聞く。公開の Stage だけ
+  -h, --help         この説明を出す
+
+閉域構成（Stage AIPersonaDevClosed。公開の Stage には触れない）:
+  --closed                    閉域の Stage を Data → イメージ → App の順にデプロイする
+                              （us-east-1 の bootstrap と Edge はしない）
+  --certificate-arn ARN       内部 ALB の証明書（Data・App と同じリージョンの ACM）。--closed で必須
+  --domain-name FQDN          利用者が開く FQDN（例 ai-persona.example.internal）。--closed で必須
+  --allowed-cidrs CIDRS       ALB に届いてよい送り元の CIDR（カンマ区切り。既定: なし）
+  --create-test-environment   検証用の Windows EC2（Fleet Manager で入る）も作る
+  --nemotron-dataset-key KEY  事前に配置する Nemotron の Parquet のキー（アプリのバケットの中。
+                              既定: persona-dataset/nemotron-personas-japan.parquet）
+  --endpoint-az-count 1|2     インターフェイス型 VPC エンドポイントを置く AZ の数（既定: parameters.ts の
+                              値。dev は 1）。1 ではタスクと検証用 EC2 も同じ AZ に置く（ALB は 2 AZ）
+  --create-resolver-endpoint  社内 DNS から転送を受ける Route 53 Resolver の Inbound Endpoint を作る
+                              （既定: 作らない。--resolver-allowed-cidrs が要る）
+  --resolver-allowed-cidrs CIDRS
+                              Resolver に問い合わせてよい社内 DNS の CIDR（カンマ区切り。TCP・UDP 53）
+  --remove-resolver-endpoint  デプロイ済みの Resolver を消す（付けないと、Resolver があるのに
+                              --create-resolver-endpoint がない再デプロイは止まる）
+  再デプロイで Resolver が消えたりエンドポイントの AZ が 2 から減ったりする引数のときは、
+  AWS を変える前に止まる（減らすときは --endpoint-az-count 1 を明示する）
+  --restart-app・--image-tag・--region は --closed と一緒に使える（対象は閉域の Stage）
+  許可する CIDR か検証用 EC2 のどちらかが要る（どちらもなければ CDK の synth で止まる）
+
+例:
+  ./deploy.sh --closed --certificate-arn arn:aws:acm:ap-northeast-1:<アカウント>:certificate/<ID> \
+    --domain-name ai-persona.example.internal --create-test-environment
+USAGE
 }
 
-# ===== 引数パース =====
+# ===== Arguments =====
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --skip-memory)  SKIP_MEMORY=true; shift ;;
-    --skip-cognito) SKIP_COGNITO=true; shift ;;
-    --self-signup)  SELF_SIGNUP=true; shift ;;
-    --allowed-ips)  ALLOWED_IPS="$2"; shift 2 ;;
-    --env)          ENV_NAME="$2"; shift 2 ;;
-    --region)       REGION="$2"; shift 2 ;;
-    --data-agent-arn)    DATA_AGENT_ARN="$2"; shift 2 ;;
-    --data-agent-region) DATA_AGENT_REGION="$2"; shift 2 ;;
-    --enable-mcp)        ENABLE_MCP=true; shift ;;
-    --enable-additional-persona-models) ENABLE_ADDITIONAL_PERSONA_MODELS=true; shift ;;
-    --disable-dataset-analysis) ENABLE_DATASET_ANALYSIS=false; shift ;;
-    -h|--help)
-      echo "使い方: ./deploy.sh [オプション]"
-      echo "  --skip-memory    長期記憶機能をスキップ"
-      echo "  --skip-cognito   Cognito認証をスキップ"
-      echo "  --self-signup    Cognitoセルフサインアップを有効化"
-      echo "  --allowed-ips IPs WAF IP制限（カンマ区切りCIDR、例: '203.0.113.0/24,198.51.100.1/32'）"
-      echo "  --env NAME       環境名 (デフォルト: dev)"
-      echo "  --region REGION  リージョン (デフォルト: us-east-1)"
-      echo "  --data-agent-arn ARN  データ分析エージェントのRuntime ARN"
-      echo "  --data-agent-region REGION  データ分析エージェントのリージョン（省略時は--regionと同じ）"
-      echo "  --enable-mcp   MCP Gateway（AgentCore Gateway）を有効化"
-      echo "  --enable-additional-persona-models  追加ペルソナベースモデル（GPT-5.6 Terra/Luna、"
-      echo "                   Gemma 4 31B。Bedrock Mantle経由）の選択を有効化"
-      echo "  --disable-dataset-analysis  データセット構造化分析ツール(analyze_dataset)を無効化（既定: 有効）"
-      exit 0 ;;
-    *) log_error "不明なオプション: $1"; exit 1 ;;
+    --restart-app) RESTART_APP=true; shift ;;
+    --image-tag)
+      [[ $# -ge 2 ]] || { log_error "--image-tag にはタグを指定してください"; exit 1; }
+      IMAGE_TAG_OVERRIDE="$2"; shift 2 ;;
+    --region)
+      [[ $# -ge 2 ]] || { log_error "--region にはリージョンを指定してください"; exit 1; }
+      REGION="$2"; shift 2 ;;
+    --inference-scope)
+      [[ $# -ge 2 ]] || { log_error "--inference-scope には global か jp を指定してください"; exit 1; }
+      INFERENCE_SCOPE="$2"; INFERENCE_SCOPE_GIVEN=true; shift 2 ;;
+    --allowed-ips)
+      [[ $# -ge 2 && -n "$2" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください"; exit 1; }
+      # Drop whitespace so "a, b" becomes one argument "a,b" (also in the printed redeploy command)
+      ALLOWED_IPS="${2//[[:space:]]/}"
+      [[ -n "${ALLOWED_IPS//,/}" ]] || { log_error "--allowed-ips には IPv4 の CIDR（カンマ区切り）を指定してください（受け取った値: '$2'）"; exit 1; }
+      shift 2 ;;
+    --allow-bpa-exclusion) ALLOW_BPA_EXCLUSION=true; shift ;;
+    --closed) CLOSED=true; shift ;;
+    --certificate-arn)
+      [[ $# -ge 2 ]] || { log_error "--certificate-arn には証明書の ARN を指定してください"; exit 1; }
+      CERTIFICATE_ARN="$2"; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    --domain-name)
+      [[ $# -ge 2 ]] || { log_error "--domain-name には FQDN を指定してください"; exit 1; }
+      DOMAIN_NAME="$2"; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    --allowed-cidrs)
+      [[ $# -ge 2 ]] || { log_error "--allowed-cidrs には CIDR（カンマ区切り）を指定してください"; exit 1; }
+      ALLOWED_CIDRS="$2"; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    --create-test-environment) CREATE_TEST_ENVIRONMENT=true; CLOSED_OPTION_GIVEN="$1"; shift ;;
+    --nemotron-dataset-key)
+      [[ $# -ge 2 ]] || { log_error "--nemotron-dataset-key には S3 のキーを指定してください"; exit 1; }
+      NEMOTRON_DATASET_KEY="$2"; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    --endpoint-az-count)
+      [[ $# -ge 2 ]] || { log_error "--endpoint-az-count には 1 か 2 を指定してください"; exit 1; }
+      ENDPOINT_AZ_COUNT="$2"; ENDPOINT_AZ_COUNT_GIVEN=true; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    --create-resolver-endpoint) CREATE_RESOLVER_ENDPOINT=true; CLOSED_OPTION_GIVEN="$1"; shift ;;
+    --remove-resolver-endpoint) REMOVE_RESOLVER_ENDPOINT=true; CLOSED_OPTION_GIVEN="$1"; shift ;;
+    --resolver-allowed-cidrs)
+      [[ $# -ge 2 ]] || { log_error "--resolver-allowed-cidrs には社内 DNS の CIDR（カンマ区切り）を指定してください"; exit 1; }
+      RESOLVER_ALLOWED_CIDRS="$2"; CLOSED_OPTION_GIVEN="$1"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) log_error "不明なオプション: $1"; usage; exit 1 ;;
   esac
 done
 
-# ===== 環境チェック =====
-log_step "Step 0: 環境チェック"
-
-ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-log_info "AWSアカウント: ${ACCOUNT_ID}"
-log_info "リージョン: ${REGION}"
-log_info "環境名: ${ENV_NAME}"
-log_info "追加ペルソナベースモデル: ${ENABLE_ADDITIONAL_PERSONA_MODELS}"
-log_info "データセット構造化分析ツール: ${ENABLE_DATASET_ANALYSIS}"
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "${SCRIPT_DIR}/cdk/bin/app.ts" ]]; then
-  log_error "CDKプロジェクトが見つかりません。プロジェクトルートで実行してください。"
+if [[ "${IMAGE_TAG_OVERRIDE}" == "${UNSET_IMAGE_TAG}" ]]; then
+  log_error "イメージのタグが ${UNSET_IMAGE_TAG} です。実在するタグを指定してください"
   exit 1
 fi
-PROJECT_ROOT="${SCRIPT_DIR}"
 
-# Docker確認
-if ! docker info > /dev/null 2>&1; then
-  log_error "Dockerが利用できません。CloudShell環境で実行してください。"
+# Validate the inference scope before touching AWS or CDK.
+if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" && "${INFERENCE_SCOPE}" != "global" && "${INFERENCE_SCOPE}" != "jp" ]]; then
+  log_error "--inference-scope には global か jp を指定してください（受け取った値: '${INFERENCE_SCOPE}'）"
   exit 1
 fi
-log_info "Docker: OK"
-
-# ===== CDK依存関係インストール =====
-log_step "Step 1: CDK依存関係のインストール"
-
-cd "${PROJECT_ROOT}/cdk"
-npm install
-log_info "npm install 完了"
-
-# ===== parameters.ts の動的生成 =====
-log_step "Step 2: デプロイパラメータの設定"
-
-RANDOM_SUFFIX=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 8)
-COGNITO_DOMAIN_PREFIX="ai-persona-${ENV_NAME}-${RANDOM_SUFFIX}"
-
-if [[ "${ENV_NAME}" == "prod" ]]; then
-  TABLE_PREFIX="AIPersona"
-  CONTAINER_CPU="2048"
-  CONTAINER_MEMORY="8192"
-  ENABLE_WAF="true"
-else
-  TABLE_PREFIX="AIPersonaDev"
-  CONTAINER_CPU="1024"
-  CONTAINER_MEMORY="4096"
-  ENABLE_WAF="false"
+# Validate the endpoint AZ count before touching AWS or CDK as well.
+# CDK synth validates the Resolver CIDR format and the create/CIDR combination.
+if [[ "${ENDPOINT_AZ_COUNT_GIVEN}" == "true" && "${ENDPOINT_AZ_COUNT}" != "1" && "${ENDPOINT_AZ_COUNT}" != "2" ]]; then
+  log_error "--endpoint-az-count には 1 か 2 を指定してください（受け取った値: '${ENDPOINT_AZ_COUNT}'）"
+  exit 1
 fi
 
-# --allowed-ips 指定時はWAFを自動有効化
-if [[ -n "${ALLOWED_IPS}" ]]; then
-  ENABLE_WAF="true"
+if [[ "${CREATE_RESOLVER_ENDPOINT}" == "true" && "${REMOVE_RESOLVER_ENDPOINT}" == "true" ]]; then
+  log_error "--create-resolver-endpoint と --remove-resolver-endpoint は一緒に使えません"
+  exit 1
 fi
 
-cat > "${PROJECT_ROOT}/cdk/parameters.ts" << PARAMS_EOF
-import { Environment } from 'aws-cdk-lib';
-
-export interface AppParameter {
-  env?: Environment;
-  envName: string;
-  dynamoDbTablePrefix: string;
-  cognitoDomainPrefix: string;
-  containerCpu: string;
-  containerMemory: string;
-  enableWaf?: boolean;
-  allowedIpAddresses?: string[];
-  selfSignUpEnabled?: boolean;
-  cognitoUserPoolId: string;
-  cognitoUserPoolAppId: string;
-  cognitoUserPoolDomain: string;
-  agentCoreMemoryId: string;
-  summaryMemoryStrategyId: string;
-  semanticMemoryStrategyId: string;
-  agentCoreMemoryEventExpiryDays?: number;
-  bedrockModelId: string;
-  agentModelId: string;
-  enableAdditionalPersonaModels?: boolean;
-  enableDatasetAnalysis?: boolean;
-  batchInferenceModelId: string;
-  surveyS3Prefix?: string;
-  batchInferenceS3Prefix?: string;
-  dataAgentRuntimeArn?: string;
-  dataAgentRegion?: string;
-  enableMcpGateway?: boolean;
-}
-
-export const devParameter: AppParameter = {
-  env: {
-    account: '${ACCOUNT_ID}',
-    region: '${REGION}',
-  },
-  envName: '${ENV_NAME}',
-  dynamoDbTablePrefix: '${TABLE_PREFIX}',
-  cognitoDomainPrefix: '${COGNITO_DOMAIN_PREFIX}',
-  containerCpu: '${CONTAINER_CPU}',
-  containerMemory: '${CONTAINER_MEMORY}',
-  enableWaf: ${ENABLE_WAF},
-  allowedIpAddresses: [$(if [[ -n "${ALLOWED_IPS}" ]]; then echo "${ALLOWED_IPS}" | sed "s/[^,]*/'&'/g" | sed 's/^,//;s/,$//'; fi)],
-  selfSignUpEnabled: ${SELF_SIGNUP},
-  cognitoUserPoolId: '',
-  cognitoUserPoolAppId: '',
-  cognitoUserPoolDomain: '',
-  agentCoreMemoryId: '',
-  summaryMemoryStrategyId: '',
-  semanticMemoryStrategyId: '',
-  agentCoreMemoryEventExpiryDays: 30,
-  bedrockModelId: 'global.anthropic.claude-sonnet-5',
-  agentModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  enableAdditionalPersonaModels: ${ENABLE_ADDITIONAL_PERSONA_MODELS},
-  enableDatasetAnalysis: ${ENABLE_DATASET_ANALYSIS},
-  batchInferenceModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  surveyS3Prefix: 'survey-results/',
-  batchInferenceS3Prefix: 'batch-inference/',
-  dataAgentRuntimeArn: '${DATA_AGENT_ARN}',
-  dataAgentRegion: '${DATA_AGENT_REGION:-${REGION}}',
-  enableMcpGateway: ${ENABLE_MCP},
-};
-
-export const prodParameter: AppParameter = devParameter;
-PARAMS_EOF
-
-log_info "parameters.ts を生成しました"
-
-# ===== CDK Bootstrap =====
-log_step "Step 3: CDK Bootstrap"
-
-cd "${PROJECT_ROOT}/cdk"
-npx cdk bootstrap "aws://${ACCOUNT_ID}/${REGION}" --region "${REGION}" 2>&1 || {
-  log_warn "Bootstrap済みの可能性があります。続行します。"
-}
-
-# Lambda@Edge（cloudfront.experimental.EdgeFunction）とWAF WebACLはus-east-1に作成される。
-# EdgeFunctionのサポートスタックはLambdaコードをアセットとして含むため、
-# ${REGION}がus-east-1以外の場合はus-east-1もbootstrapしないとメインスタックのデプロイが失敗する。
-if [[ "${REGION}" != "us-east-1" ]]; then
-  log_info "Lambda@Edge/WAF用にus-east-1もbootstrapします"
-  npx cdk bootstrap "aws://${ACCOUNT_ID}/us-east-1" --region "us-east-1" 2>&1 || {
-    log_warn "us-east-1はBootstrap済みの可能性があります。続行します。"
-  }
+# CloudFront and its WAF exist only in the public Stage; the closed ALB uses --allowed-cidrs.
+if [[ "${CLOSED}" == "true" && -n "${ALLOWED_IPS}" ]]; then
+  log_error "--allowed-ips は公開の Stage だけで使えます（閉域は --allowed-cidrs）"
+  exit 1
 fi
 
-# ===== ECR Stack デプロイ =====
-log_step "Step 4: ECRリポジトリの作成"
-
-npx cdk deploy "AIPersonaEcr-${ENV_NAME}" --require-approval never --region "${REGION}" 2>&1
-ECR_REPO_URI=$(aws cloudformation describe-stacks \
-  --stack-name "AIPersonaEcr-${ENV_NAME}" \
-  --region "${REGION}" \
-  --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" \
-  --output text)
-log_info "ECRリポジトリ: ${ECR_REPO_URI}"
-
-# ===== Dockerビルド・プッシュ（CloudShell内） =====
-log_step "Step 5: Dockerイメージのビルド・プッシュ"
-
-cd "${PROJECT_ROOT}"
-
-aws ecr get-login-password --region "${REGION}" | \
-  docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
-
-IMAGE_TAG=$(date +%Y%m%d%H%M%S)
-log_info "Dockerイメージをビルド中... (tag: ${IMAGE_TAG})"
-docker build -t ai-persona .
-
-docker tag ai-persona:latest "${ECR_REPO_URI}:${IMAGE_TAG}"
-docker tag ai-persona:latest "${ECR_REPO_URI}:latest"
-
-log_info "ECRにプッシュ中..."
-docker push "${ECR_REPO_URI}:${IMAGE_TAG}"
-docker push "${ECR_REPO_URI}:latest"
-log_info "Dockerイメージのプッシュ完了 (tag: ${IMAGE_TAG})"
-
-# ===== AgentCore Memory（オプション）=====
-if [[ "${SKIP_MEMORY}" == "false" ]]; then
-  log_step "Step 6: AgentCore Memory（長期記憶）のデプロイ"
-
-  cd "${PROJECT_ROOT}/cdk"
-  npx cdk deploy "AIPersonaMemory-${ENV_NAME}" --require-approval never --region "${REGION}" 2>&1 || {
-    log_warn "AgentCore Memoryのデプロイに失敗しました。長期記憶なしで続行します。"
-    SKIP_MEMORY=true
-  }
-
-  if [[ "${SKIP_MEMORY}" == "false" ]]; then
-    MEMORY_ID=$(aws cloudformation describe-stacks \
-      --stack-name "AIPersonaMemory-${ENV_NAME}" \
-      --region "${REGION}" \
-      --query "Stacks[0].Outputs[?OutputKey=='MemoryId'].OutputValue" \
-      --output text)
-    log_info "Memory ID: ${MEMORY_ID}"
-
-    log_info "Strategy IDを取得中..."
-    SUMMARY_STRATEGY_ID=""
-    SEMANTIC_STRATEGY_ID=""
-    for i in $(seq 1 12); do
-      SUMMARY_STRATEGY_ID=$(aws bedrock-agentcore-control get-memory \
-        --memory-id "${MEMORY_ID}" --region "${REGION}" \
-        --query 'memory.strategies[?type==`SUMMARIZATION`].strategyId' \
-        --output text 2>/dev/null || echo "")
-      SEMANTIC_STRATEGY_ID=$(aws bedrock-agentcore-control get-memory \
-        --memory-id "${MEMORY_ID}" --region "${REGION}" \
-        --query 'memory.strategies[?type==`SEMANTIC`].strategyId' \
-        --output text 2>/dev/null || echo "")
-      if [[ -n "${SUMMARY_STRATEGY_ID}" && "${SUMMARY_STRATEGY_ID}" != "None" && \
-            -n "${SEMANTIC_STRATEGY_ID}" && "${SEMANTIC_STRATEGY_ID}" != "None" ]]; then
-        break
-      fi
-      log_info "  待機中... (${i}/12)"
-      sleep 10
-    done
-    log_info "Summary Strategy ID: ${SUMMARY_STRATEGY_ID}"
-    log_info "Semantic Strategy ID: ${SEMANTIC_STRATEGY_ID}"
-
-    sed_inplace "s/agentCoreMemoryId: ''/agentCoreMemoryId: '${MEMORY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    sed_inplace "s/summaryMemoryStrategyId: ''/summaryMemoryStrategyId: '${SUMMARY_STRATEGY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    sed_inplace "s/semanticMemoryStrategyId: ''/semanticMemoryStrategyId: '${SEMANTIC_STRATEGY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    log_info "parameters.ts を更新しました"
-  fi
-else
-  log_info "長期記憶機能をスキップします"
-
-  # 既存のMemoryスタックからIDを取得してparameters.tsに反映（再デプロイ時のリセット防止）
-  if aws cloudformation describe-stacks --stack-name "AIPersonaMemory-${ENV_NAME}" --region "${REGION}" > /dev/null 2>&1; then
-    log_info "既存のMemoryスタックからIDを取得中..."
-    MEMORY_ID=$(aws cloudformation describe-stacks \
-      --stack-name "AIPersonaMemory-${ENV_NAME}" \
-      --region "${REGION}" \
-      --query "Stacks[0].Outputs[?OutputKey=='MemoryId'].OutputValue" \
-      --output text)
-    if [[ -n "${MEMORY_ID}" && "${MEMORY_ID}" != "None" ]]; then
-      SUMMARY_STRATEGY_ID=$(aws bedrock-agentcore-control get-memory \
-        --memory-id "${MEMORY_ID}" --region "${REGION}" \
-        --query 'memory.strategies[?type==`SUMMARIZATION`].strategyId' \
-        --output text 2>/dev/null || echo "")
-      SEMANTIC_STRATEGY_ID=$(aws bedrock-agentcore-control get-memory \
-        --memory-id "${MEMORY_ID}" --region "${REGION}" \
-        --query 'memory.strategies[?type==`SEMANTIC`].strategyId' \
-        --output text 2>/dev/null || echo "")
-
-      sed_inplace "s/agentCoreMemoryId: ''/agentCoreMemoryId: '${MEMORY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-      sed_inplace "s/summaryMemoryStrategyId: ''/summaryMemoryStrategyId: '${SUMMARY_STRATEGY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-      sed_inplace "s/semanticMemoryStrategyId: ''/semanticMemoryStrategyId: '${SEMANTIC_STRATEGY_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-      log_info "既存のMemory設定をparameters.tsに反映しました"
+if [[ "${CLOSED}" == "true" && "${ALLOW_BPA_EXCLUSION}" == "true" ]]; then
+  log_error "--allow-bpa-exclusion は公開の Stage だけで使えます（閉域には CloudFront がありません）"
+  exit 1
+fi
+# Validate closed-network values before touching AWS; public usage is unchanged.
+if [[ "${CLOSED}" == "false" && -n "${CLOSED_OPTION_GIVEN}" ]]; then
+  log_error "${CLOSED_OPTION_GIVEN} は --closed と一緒に使ってください"
+  usage
+  exit 1
+fi
+if [[ "${CLOSED}" == "true" ]]; then
+  STAGE="${CLOSED_STAGE}"
+  if [[ "${RESTART_APP}" == "false" ]]; then
+    missing=()
+    [[ -n "${CERTIFICATE_ARN}" ]] || missing+=("--certificate-arn")
+    [[ -n "${DOMAIN_NAME}" ]] || missing+=("--domain-name")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+      log_error "閉域構成には ${missing[*]} が要ります"
+      usage
+      exit 1
     fi
   fi
 fi
 
-# ===== Cognito デプロイ（メインスタックより先） =====
-if [[ "${SKIP_COGNITO}" == "false" ]]; then
-  log_step "Step 7: Cognito認証のデプロイ"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="${SCRIPT_DIR}"
+if [[ ! -f "${PROJECT_ROOT}/cdk/bin/app.ts" ]]; then
+  log_error "CDK プロジェクトが見つかりません。プロジェクトのルートで実行してください"
+  exit 1
+fi
+cd "${PROJECT_ROOT}"
 
-  cd "${PROJECT_ROOT}/cdk"
-  npx cdk deploy "AIPersonaCognito-${ENV_NAME}" --require-approval never --region "${REGION}" 2>&1
+# ===== Step 0: working tree and image tag =====
+log_step "Step 0: 作業ツリーとイメージのタグ"
 
-  COGNITO_USER_POOL_ID=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaCognito-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" \
-    --output text)
-  COGNITO_CLIENT_ID=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaCognito-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='UserPoolClientId'].OutputValue" \
-    --output text)
-  COGNITO_DOMAIN=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaCognito-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='UserPoolDomainName'].OutputValue" \
-    --output text)
+image_affecting_changes() {
+  # List uncommitted changes to files that go into the image (git status --porcelain format).
+  # Paths excluded by .dockerignore (cdk/parameters.ts, docs/ etc.) do not change the image, so skip them.
+  # Dockerfile and .dockerignore are not in the image but alter the build, so always check them.
+  # If .dockerignore is missing or has "!" re-include patterns, do not interpret it; check the whole tree.
+  local pathspecs=(.) line
+  if [[ ! -f .dockerignore ]] || grep -qE '^[[:space:]]*!' .dockerignore; then
+    git status --porcelain --untracked-files=all
+    return
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    line="${line#/}"
+    line="${line%/}"
+    [[ -z "${line}" || "${line}" == "Dockerfile" || "${line}" == ".dockerignore" ]] && continue
+    pathspecs+=(":(exclude,glob)${line}" ":(exclude,glob)${line}/**")
+  done < .dockerignore
+  git status --porcelain --untracked-files=all -- "${pathspecs[@]}"
+}
 
-  log_info "Cognito User Pool ID: ${COGNITO_USER_POOL_ID}"
-  log_info "Cognito Client ID: ${COGNITO_CLIENT_ID}"
-  log_info "Cognito Domain: ${COGNITO_DOMAIN}"
+# Building with uncommitted image files would put different contents under the same tag.
+if [[ "${RESTART_APP}" == "false" ]]; then
+  IMAGE_CHANGES=$(image_affecting_changes)
+  if [[ -n "${IMAGE_CHANGES}" ]]; then
+    log_error "作業ツリーに、コンテナイメージに入るファイルの未コミットの変更があります"
+    log_error "イメージのタグにコミットのハッシュを使うため、コミットするか退避してから実行してください"
+    log_error "（cdk/parameters.ts など、イメージに入らないファイルの変更はコミットしなくて構いません）"
+    echo "${IMAGE_CHANGES}"
+    exit 1
+  fi
+fi
 
-  sed_inplace "s/cognitoUserPoolId: ''/cognitoUserPoolId: '${COGNITO_USER_POOL_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-  sed_inplace "s/cognitoUserPoolAppId: ''/cognitoUserPoolAppId: '${COGNITO_CLIENT_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-  sed_inplace "s/cognitoUserPoolDomain: ''/cognitoUserPoolDomain: '${COGNITO_DOMAIN}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-  log_info "parameters.ts にCognito設定を反映しました"
+IMAGE_TAG="${IMAGE_TAG_OVERRIDE:-$(git rev-parse --short HEAD)}"
+log_info "イメージのタグ: ${IMAGE_TAG}"
+
+stack_output() {
+  # stack_output <stack name> <output name>
+  aws cloudformation describe-stacks \
+    --stack-name "$1" --region "${REGION}" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" \
+    --output text
+}
+
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+log_info "AWS アカウント: ${ACCOUNT_ID}"
+log_info "Stage: ${STAGE}"
+if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" ]]; then
+  log_info "推論の範囲: ${INFERENCE_SCOPE}"
 else
-  log_info "Cognito認証をスキップします"
+  log_info "推論の範囲: 指定なし（parameters.ts の値か global）"
+fi
+if [[ "${CLOSED}" == "false" ]]; then
+  if [[ -n "${ALLOWED_IPS}" ]]; then
+    log_info "IP 制限: ${ALLOWED_IPS}"
+  else
+    log_info "IP 制限: 指定なし（parameters.ts の値。既定はなし）"
+  fi
+fi
+if [[ "${CLOSED}" == "true" ]]; then
+  log_info "リージョン: ${REGION}（閉域構成のため Edge なし）"
+else
+  log_info "リージョン: ${REGION}（Edge: ${EDGE_REGION}）"
+fi
 
-  # 既存のCognitoスタックからIDを取得してparameters.tsに反映（再デプロイ時のリセット防止）
-  if aws cloudformation describe-stacks --stack-name "AIPersonaCognito-${ENV_NAME}" --region "${REGION}" > /dev/null 2>&1; then
-    log_info "既存のCognitoスタックからIDを取得中..."
-    COGNITO_USER_POOL_ID=$(aws cloudformation describe-stacks \
-      --stack-name "AIPersonaCognito-${ENV_NAME}" \
-      --region "${REGION}" \
-      --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" \
-      --output text)
-    COGNITO_CLIENT_ID=$(aws cloudformation describe-stacks \
-      --stack-name "AIPersonaCognito-${ENV_NAME}" \
-      --region "${REGION}" \
-      --query "Stacks[0].Outputs[?OutputKey=='UserPoolClientId'].OutputValue" \
-      --output text)
-    COGNITO_DOMAIN=$(aws cloudformation describe-stacks \
-      --stack-name "AIPersonaCognito-${ENV_NAME}" \
-      --region "${REGION}" \
-      --query "Stacks[0].Outputs[?OutputKey=='UserPoolDomainName'].OutputValue" \
-      --output text)
+# ===== --restart-app: only replace the tasks =====
+if [[ "${RESTART_APP}" == "true" ]]; then
+  log_step "タスクの入れ替え（--restart-app）"
+  CLUSTER=$(stack_output "${STAGE}-App" ClusterName)
+  SERVICE=$(stack_output "${STAGE}-App" ServiceName)
+  aws ecs update-service --cluster "${CLUSTER}" --service "${SERVICE}" \
+    --force-new-deployment --region "${REGION}" > /dev/null
+  log_info "入れ替えの完了を待っています（数分かかります）..."
+  aws ecs wait services-stable --cluster "${CLUSTER}" --services "${SERVICE}" --region "${REGION}"
+  log_info "タスクの入れ替えが完了しました"
+  exit 0
+fi
 
-    sed_inplace "s/cognitoUserPoolId: ''/cognitoUserPoolId: '${COGNITO_USER_POOL_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    sed_inplace "s/cognitoUserPoolAppId: ''/cognitoUserPoolAppId: '${COGNITO_CLIENT_ID}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    sed_inplace "s/cognitoUserPoolDomain: ''/cognitoUserPoolDomain: '${COGNITO_DOMAIN}'/" "${PROJECT_ROOT}/cdk/parameters.ts"
-    log_info "既存のCognito設定をparameters.tsに反映しました"
+if [[ -z "${IMAGE_TAG_OVERRIDE}" ]] && ! docker info > /dev/null 2>&1; then
+  log_error "Docker が使えません。CloudShell で実行してください"
+  exit 1
+fi
+
+# ===== Closed network: do not shrink a deployed configuration by forgetting arguments =====
+# The Resolver and endpoint AZ count are passed only as arguments (context) and are stored nowhere.
+# A redeploy that omits them would delete the Resolver (losing the internal DNS forwarding IPs) or
+# squeeze endpoints and tasks into one AZ, so compare with the deployed App and stop before changing AWS.
+closed_app_resource_ids() {
+  # closed_app_resource_ids <resource type>
+  aws cloudformation describe-stack-resources --stack-name "${STAGE}-App" --region "${REGION}" \
+    --query "StackResources[?ResourceType=='$1'].PhysicalResourceId" --output text
+}
+
+if [[ "${CLOSED}" == "true" ]]; then
+  if ! stack_error=$(aws cloudformation describe-stacks --stack-name "${STAGE}-App" \
+      --region "${REGION}" 2>&1 > /dev/null); then
+    if [[ "${stack_error}" != *"does not exist"* ]]; then
+      log_error "デプロイ済みの ${STAGE}-App を確かめられません: ${stack_error}"
+      exit 1
+    fi
+    log_info "${STAGE}-App はまだありません（初回のデプロイ）"
+  else
+    deployed_resolvers=$(closed_app_resource_ids "AWS::Route53Resolver::ResolverEndpoint")
+    if [[ -n "${deployed_resolvers}" && "${deployed_resolvers}" != "None" \
+        && "${CREATE_RESOLVER_ENDPOINT}" == "false" && "${REMOVE_RESOLVER_ENDPOINT}" == "false" ]]; then
+      log_error "デプロイ済みの Resolver Inbound Endpoint（${deployed_resolvers}）が、この引数では消えます"
+      log_error "残すなら --create-resolver-endpoint --resolver-allowed-cidrs <前と同じ CIDR> を付け、"
+      log_error "消すなら --remove-resolver-endpoint を付けてください（社内 DNS の転送先の IP も失われます）"
+      exit 1
+    fi
+    deployed_az_count="None"
+    endpoint_ids=$(closed_app_resource_ids "AWS::EC2::VPCEndpoint")
+    if [[ -n "${endpoint_ids}" && "${endpoint_ids}" != "None" ]]; then
+      # shellcheck disable=SC2086  # split tab-separated IDs into separate arguments
+      deployed_az_count=$(aws ec2 describe-vpc-endpoints --region "${REGION}" \
+        --vpc-endpoint-ids ${endpoint_ids} \
+        --query "max(VpcEndpoints[?VpcEndpointType=='Interface'].length(SubnetIds))" --output text)
+    fi
+    if [[ "${deployed_az_count}" == "2" && "${ENDPOINT_AZ_COUNT_GIVEN}" == "false" ]]; then
+      log_error "デプロイ済みのエンドポイントは 2 AZ ですが、--endpoint-az-count がありません"
+      log_error "（省略すると parameters.ts の値になり、dev は 1 AZ に減ってタスクも 1 AZ に寄ります）"
+      log_error "--endpoint-az-count 2 で残すか、--endpoint-az-count 1 で減らすかを明示してください"
+      exit 1
+    fi
+    log_info "デプロイ済みの ${STAGE}-App: Resolver ${deployed_resolvers:-なし}、エンドポイントの AZ の数 ${deployed_az_count}"
   fi
 fi
 
-# ===== データ分析エージェント設定の引き継ぎ =====
-if [[ -z "${DATA_AGENT_ARN}" ]]; then
-  # 既存スタックからDATA_AGENT_RUNTIME_ARNを取得
-  EXISTING_ARN=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersona-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='DataAgentRuntimeArn'].OutputValue" \
-    --output text 2>/dev/null || echo "")
-  if [[ -n "${EXISTING_ARN}" && "${EXISTING_ARN}" != "None" ]]; then
-    DATA_AGENT_ARN="${EXISTING_ARN}"
-    log_info "既存スタックからデータ分析エージェント設定を引き継ぎ: ${DATA_AGENT_ARN}"
-    sed_inplace "s|dataAgentRuntimeArn: ''|dataAgentRuntimeArn: '${DATA_AGENT_ARN}'|" "${PROJECT_ROOT}/cdk/parameters.ts"
-  fi
+# ===== Public Stage: VPC Block Public Access =====
+# With account-level VPC BPA on, CloudFront cannot create or update the VPC origin in the internal
+# ALB subnets and drops its traffic. Excluding those subnets relaxes an account guardrail, so ask
+# (or require --allow-bpa-exclusion) before passing -c vpcBpaExclusion=true. The context is passed on
+# every deploy while BPA is on; omitting it would delete the exclusions and cut CloudFront off.
+if [[ "${CLOSED}" == "false" ]]; then
+  bpa_state=$(aws ec2 describe-vpc-block-public-access-options --region "${REGION}" \
+    --query "VpcBlockPublicAccessOptions.[InternetGatewayBlockMode,ExclusionsAllowed]" \
+    --output text 2>/dev/null || true)
+  read -r bpa_mode bpa_exclusions_allowed <<< "${bpa_state}"
+  case "${bpa_mode:-}" in
+    block-ingress|block-bidirectional)
+      log_warn "このアカウントのリージョン ${REGION} で VPC Block Public Access がオンです（${bpa_mode}）"
+      if [[ "${bpa_exclusions_allowed:-}" == "not-allowed" ]]; then
+        log_error "除外が許可されていません（ExclusionsAllowed: not-allowed。組織のポリシーで管理されています）"
+        log_error "CloudFront の VPC オリジンを作れないため、組織の管理者に除外の許可を依頼してください"
+        exit 1
+      fi
+      echo "  CloudFront の VPC オリジンは、BPA の対象のサブネットに作れず、通信も届きません。"
+      echo "  デプロイを続けると、App スタックが内部 ALB のサブネットを BPA の除外（allow-bidirectional）にします。"
+      echo "  このサブネットはインターネットゲートウェイへの経路を持たず、ALB は CloudFront からの接続だけを"
+      echo "  受け付けるため、インターネットから直接は届きません。除外は App スタックを削除すると消えます。"
+      if [[ "${ALLOW_BPA_EXCLUSION}" == "true" ]]; then
+        log_info "--allow-bpa-exclusion のため、確認せずに除外を作ります"
+      else
+        bpa_answer=""
+        read -r -p "ALB のサブネットを除外にしてデプロイしますか？ [y/N]: " bpa_answer || true
+        if [[ "${bpa_answer}" != "y" && "${bpa_answer}" != "Y" ]]; then
+          log_error "デプロイを中止しました（AWS は変えていません）。確認なしで進めるには --allow-bpa-exclusion を付けます"
+          exit 1
+        fi
+      fi
+      BPA_EXCLUSION=true
+      ;;
+    off) ;;
+    *)
+      log_warn "VPC Block Public Access の状態を確かめられませんでした（除外は作らずに続けます）"
+      ;;
+  esac
 fi
 
-# ===== メインスタック デプロイ =====
-log_step "Step 8: メインスタック（ECS + CloudFront + Lambda@Edge認証）のデプロイ"
-
+# ===== Step 1: CDK setup =====
+log_step "Step 1: CDK の依存のインストールと bootstrap"
 cd "${PROJECT_ROOT}/cdk"
+npm ci
+BOOTSTRAP_REGIONS=("${REGION}")
+if [[ "${CLOSED}" == "false" ]]; then
+  BOOTSTRAP_REGIONS+=("${EDGE_REGION}")
+fi
+for target_region in "${BOOTSTRAP_REGIONS[@]}"; do
+  npx cdk bootstrap "aws://${ACCOUNT_ID}/${target_region}" --region "${target_region}"
+done
 
-# Lambda@Edge依存関係インストール
-if [[ -f "${PROJECT_ROOT}/cdk/lambda/auth-at-edge/package.json" ]]; then
-  cd "${PROJECT_ROOT}/cdk/lambda/auth-at-edge"
-  npm install --silent 2>/dev/null
-  cd "${PROJECT_ROOT}/cdk"
+CDK_CONTEXT=(-c "imageTag=${IMAGE_TAG}" -c "region=${REGION}")
+# Inference scope: passed only when given (otherwise the parameters.ts value, else global).
+# The closed synth also builds the public Stage, so the closed value uses a separate name and affects only the target Stage.
+if [[ "${INFERENCE_SCOPE_GIVEN}" == "true" ]]; then
+  if [[ "${CLOSED}" == "true" ]]; then
+    CDK_CONTEXT+=(-c "closedInferenceScope=${INFERENCE_SCOPE}")
+  else
+    CDK_CONTEXT+=(-c "inferenceScope=${INFERENCE_SCOPE}")
+  fi
+fi
+# WAF IP restriction of the public Stage: passed only when given (otherwise the parameters.ts value).
+# The CDK synth validates the CIDRs.
+if [[ -n "${ALLOWED_IPS}" ]]; then
+  CDK_CONTEXT+=(-c "allowedIpAddresses=${ALLOWED_IPS}")
+fi
+if [[ "${BPA_EXCLUSION}" == "true" ]]; then
+  CDK_CONTEXT+=(-c "vpcBpaExclusion=true")
+fi
+if [[ "${CLOSED}" == "true" ]]; then
+  # The closed Stage is created only when this context is present (cdk/lib/dev-stage.ts)
+  CDK_CONTEXT+=(
+    -c "closedCertificateArn=${CERTIFICATE_ARN}"
+    -c "closedDomainName=${DOMAIN_NAME}"
+    -c "closedAllowedCidrs=${ALLOWED_CIDRS}"
+    -c "closedCreateTestEnvironment=${CREATE_TEST_ENVIRONMENT}"
+  )
+  # Key of the Nemotron Parquet placed in advance (closed network); passed only when given (otherwise the default key)
+  if [[ -n "${NEMOTRON_DATASET_KEY}" ]]; then
+    CDK_CONTEXT+=(-c "closedNemotronDatasetKey=${NEMOTRON_DATASET_KEY}")
+  fi
+  # Passed only when given (otherwise the parameters.ts values: AZ count 1, no Resolver)
+  if [[ "${ENDPOINT_AZ_COUNT_GIVEN}" == "true" ]]; then
+    CDK_CONTEXT+=(-c "closedEndpointAzCount=${ENDPOINT_AZ_COUNT}")
+  fi
+  if [[ "${CREATE_RESOLVER_ENDPOINT}" == "true" ]]; then
+    CDK_CONTEXT+=(-c "closedCreateResolverEndpoint=true")
+  elif [[ "${REMOVE_RESOLVER_ENDPOINT}" == "true" ]]; then
+    # Remove it even if parameters.ts is set to create it
+    CDK_CONTEXT+=(-c "closedCreateResolverEndpoint=false")
+  fi
+  if [[ -n "${RESOLVER_ALLOWED_CIDRS}" ]]; then
+    CDK_CONTEXT+=(-c "closedResolverAllowedCidrs=${RESOLVER_ALLOWED_CIDRS}")
+  fi
 fi
 
-npx cdk deploy "AIPersona-${ENV_NAME}" --require-approval never --region "${REGION}" -c "imageTag=${IMAGE_TAG}" 2>&1
-
-CLOUDFRONT_DOMAIN=$(aws cloudformation describe-stacks \
-  --stack-name "AIPersona-${ENV_NAME}" \
-  --region "${REGION}" \
-  --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDomainName'].OutputValue" \
-  --output text)
-log_info "CloudFrontドメイン: https://${CLOUDFRONT_DOMAIN}"
-
-# ===== MCP Gateway デプロイ（オプション）=====
-if [[ "${ENABLE_MCP}" == "true" ]]; then
-  log_step "Step 8.5: MCP Gateway（AgentCore Gateway）のデプロイ"
-
-  cd "${PROJECT_ROOT}/cdk"
-  npx cdk deploy "AIPersonaMcp-${ENV_NAME}" --require-approval never --exclusively --region "${REGION}" 2>&1
-
-  GATEWAY_ID=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaMcp-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='GatewayId'].OutputValue" \
-    --output text 2>/dev/null || echo "")
-  MCP_TOKEN_URL=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaMcp-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='TokenEndpointUrl'].OutputValue" \
-    --output text 2>/dev/null || echo "")
-  MCP_CLIENT_ID=$(aws cloudformation describe-stacks \
-    --stack-name "AIPersonaMcp-${ENV_NAME}" \
-    --region "${REGION}" \
-    --query "Stacks[0].Outputs[?OutputKey=='UserPoolClientId'].OutputValue" \
-    --output text 2>/dev/null || echo "")
-
-  log_info "Gateway ID: ${GATEWAY_ID}"
-  log_info "MCP Endpoint: https://${GATEWAY_ID}.gateway.bedrock-agentcore.${REGION}.amazonaws.com/mcp"
-  log_info "Token Endpoint: ${MCP_TOKEN_URL}"
-  log_info "Client ID: ${MCP_CLIENT_ID}"
+# ===== Step 2: 1. Data (and Edge for public) =====
+if [[ "${CLOSED}" == "true" ]]; then
+  log_step "Step 2: Data スタック（① テーブル・ECR・Cognito）"
+  npx cdk deploy "${STAGE}/Data" --require-approval never "${CDK_CONTEXT[@]}"
+else
+  log_step "Step 2: Data・Edge スタック（① テーブル・ECR・Cognito・WAF）"
+  npx cdk deploy "${STAGE}/Data" "${STAGE}/Edge" --require-approval never "${CDK_CONTEXT[@]}"
 fi
 
-# ===== Cognito callbackUrl更新（CloudFrontドメイン確定後） =====
-if [[ "${SKIP_COGNITO}" == "false" && -n "${COGNITO_USER_POOL_ID}" && -n "${COGNITO_CLIENT_ID}" ]]; then
-  log_step "Step 9: Cognito callbackUrl更新"
+ECR_URI=$(stack_output "${STAGE}-Data" EcrRepositoryUri)
+ECR_REPOSITORY="${ECR_URI#*/}"
+log_info "ECR: ${ECR_URI}"
 
-  aws cognito-idp update-user-pool-client \
-    --user-pool-id "${COGNITO_USER_POOL_ID}" \
-    --client-id "${COGNITO_CLIENT_ID}" \
-    --region "${REGION}" \
-    --supported-identity-providers COGNITO \
-    --callback-urls "https://${CLOUDFRONT_DOMAIN}" "https://${CLOUDFRONT_DOMAIN}/" \
-    --logout-urls "https://${CLOUDFRONT_DOMAIN}" "https://${CLOUDFRONT_DOMAIN}/" \
-    --allowed-o-auth-flows code \
-    --allowed-o-auth-scopes openid email profile \
-    --allowed-o-auth-flows-user-pool-client 2>&1 || {
-    log_warn "callbackUrl自動更新に失敗しました。Cognitoコンソールで手動設定してください"
-    log_warn "  Callback URL: https://${CLOUDFRONT_DOMAIN}/"
-  }
-  log_info "Cognito callbackUrlを https://${CLOUDFRONT_DOMAIN}/ に更新しました"
+image_exists() {
+  aws ecr describe-images --repository-name "${ECR_REPOSITORY}" \
+    --image-ids "imageTag=${IMAGE_TAG}" --region "${REGION}" > /dev/null 2>&1
+}
+
+# ===== Step 3: 2. Image =====
+log_step "Step 3: コンテナイメージ（②）"
+if [[ -n "${IMAGE_TAG_OVERRIDE}" ]]; then
+  if ! image_exists; then
+    log_error "ECR にタグ ${IMAGE_TAG} のイメージがありません"
+    exit 1
+  fi
+  log_info "指定されたタグ ${IMAGE_TAG} のイメージを使います（ビルドしない）"
+elif image_exists; then
+  log_info "タグ ${IMAGE_TAG} のイメージは送信済みです（タグは不変のため送らない）"
+else
+  cd "${PROJECT_ROOT}"
+  aws ecr get-login-password --region "${REGION}" | \
+    docker login --username AWS --password-stdin "${ECR_URI%%/*}"
+  docker build -t "${ECR_URI}:${IMAGE_TAG}" .
+  docker push "${ECR_URI}:${IMAGE_TAG}"
+  log_info "イメージを送りました: ${ECR_URI}:${IMAGE_TAG}"
 fi
 
-# ===== 完了 =====
-log_step "デプロイ完了！"
+# ===== Step 4: ③ App =====
+if [[ "${CLOSED}" == "true" ]]; then
+  log_step "Step 4: App スタック（③ Fargate・内部 ALB（HTTPS）・VPC エンドポイント）"
+else
+  log_step "Step 4: App スタック（③ Fargate・内部 ALB・CloudFront）"
+fi
+if [[ "${IMAGE_TAG}" == "${UNSET_IMAGE_TAG}" ]]; then
+  log_error "イメージのタグが ${UNSET_IMAGE_TAG} のため App スタックをデプロイしません"
+  exit 1
+fi
+cd "${PROJECT_ROOT}/cdk"
+npx cdk deploy "${STAGE}/App" --require-approval never "${CDK_CONTEXT[@]}"
 
+# ===== Done =====
+APP_URL=$(stack_output "${STAGE}-App" AppUrl)
+USER_POOL_ID=$(stack_output "${STAGE}-Data" UserPoolId)
+
+log_step "デプロイ完了"
 echo ""
-echo -e "${GREEN}╔══════════════════════════════════════════════════════════════╗${NC}"
-echo -e "${GREEN}║  AI Persona System デプロイ完了                             ║${NC}"
-echo -e "${GREEN}╠══════════════════════════════════════════════════════════════╣${NC}"
-echo -e "${GREEN}║${NC}  アプリURL: ${BLUE}https://${CLOUDFRONT_DOMAIN}${NC}"
-if [[ "${ENABLE_MCP}" == "true" && -n "${GATEWAY_ID}" ]]; then
-echo -e "${GREEN}║${NC}  MCP Endpoint: ${BLUE}https://${GATEWAY_ID}.gateway.bedrock-agentcore.${REGION}.amazonaws.com/mcp${NC}"
-echo -e "${GREEN}║${NC}  MCP Client ID: ${BLUE}${MCP_CLIENT_ID}${NC}"
+echo -e "  アプリの URL:     ${BLUE}${APP_URL}${NC}"
+echo -e "  ヘルスチェック:   ${BLUE}${APP_URL}/health${NC}"
+echo -e "  User Pool ID:     ${USER_POOL_ID}"
+echo -e "  イメージのタグ:   ${IMAGE_TAG}"
+echo ""
+echo "初めてのときは、動作確認用の admin を 1 人作ってください:"
+echo ""
+if [[ "${CLOSED}" == "true" ]]; then
+  # The closed configuration uses the app login screen (admin_api); create with a temporary password and change it at first login
+  echo "  aws cognito-idp admin-create-user --region ${REGION} \\"
+  echo "    --user-pool-id ${USER_POOL_ID} --username <メールアドレス> \\"
+  echo "    --user-attributes Name=email,Value=<メールアドレス> Name=email_verified,Value=true \\"
+  echo "    --temporary-password '<一時パスワード>' --message-action SUPPRESS"
+  echo "  aws cognito-idp admin-add-user-to-group --region ${REGION} \\"
+  echo "    --user-pool-id ${USER_POOL_ID} --username <メールアドレス> --group-name role:admin"
+  echo ""
+  echo "  （一時パスワードは別の経路で伝えます。初回ログインで新しいパスワードを設定します）"
+  echo ""
+  echo "  アプリは閉域の VPC の中からだけ開けます（${APP_URL}）。"
+  if [[ "${CREATE_TEST_ENVIRONMENT}" == "true" ]]; then
+    echo "  検証用 EC2 には Systems Manager の Fleet Manager（リモートデスクトップ）で入り、"
+    echo "  その中のブラウザで ${APP_URL}/health を開きます（手順は docs/closed_network.md）。"
+  fi
+  echo ""
+  CLOSED_ARGS="--closed --certificate-arn ${CERTIFICATE_ARN} --domain-name ${DOMAIN_NAME}"
+  [[ -z "${ALLOWED_CIDRS}" ]] || CLOSED_ARGS+=" --allowed-cidrs ${ALLOWED_CIDRS}"
+  [[ "${CREATE_TEST_ENVIRONMENT}" == "false" ]] || CLOSED_ARGS+=" --create-test-environment"
+  [[ -z "${NEMOTRON_DATASET_KEY}" ]] || CLOSED_ARGS+=" --nemotron-dataset-key ${NEMOTRON_DATASET_KEY}"
+  [[ "${INFERENCE_SCOPE_GIVEN}" == "false" ]] || CLOSED_ARGS+=" --inference-scope ${INFERENCE_SCOPE}"
+  [[ "${ENDPOINT_AZ_COUNT_GIVEN}" == "false" ]] || CLOSED_ARGS+=" --endpoint-az-count ${ENDPOINT_AZ_COUNT}"
+  [[ "${CREATE_RESOLVER_ENDPOINT}" == "false" ]] || CLOSED_ARGS+=" --create-resolver-endpoint"
+  [[ -z "${RESOLVER_ALLOWED_CIDRS}" ]] || CLOSED_ARGS+=" --resolver-allowed-cidrs ${RESOLVER_ALLOWED_CIDRS}"
+  echo "再デプロイ（コードを更新したとき）: ./deploy.sh ${CLOSED_ARGS}"
+  echo "前の版に戻す:                       ./deploy.sh ${CLOSED_ARGS} --image-tag <前のタグ>"
+  echo "秘密を書き換えたあと:               ./deploy.sh --closed --restart-app"
+else
+  echo "  aws cognito-idp admin-create-user --region ${REGION} \\"
+  echo "    --user-pool-id ${USER_POOL_ID} --username <メールアドレス> \\"
+  echo "    --user-attributes Name=email,Value=<メールアドレス> Name=email_verified,Value=true"
+  echo "  aws cognito-idp admin-add-user-to-group --region ${REGION} \\"
+  echo "    --user-pool-id ${USER_POOL_ID} --username <メールアドレス> --group-name role:admin"
+  echo ""
+  echo "  （仮のパスワードがメールで届きます。初回ログインで新しいパスワードを設定します）"
+  echo ""
+  PUBLIC_ARGS=""
+  [[ "${INFERENCE_SCOPE_GIVEN}" == "false" ]] || PUBLIC_ARGS+=" --inference-scope ${INFERENCE_SCOPE}"
+  [[ -z "${ALLOWED_IPS}" ]] || PUBLIC_ARGS+=" --allowed-ips ${ALLOWED_IPS}"
+  [[ "${ALLOW_BPA_EXCLUSION}" == "false" ]] || PUBLIC_ARGS+=" --allow-bpa-exclusion"
+  echo "再デプロイ（コードを更新したとき）: ./deploy.sh${PUBLIC_ARGS}"
+  echo "前の版に戻す:                       ./deploy.sh${PUBLIC_ARGS} --image-tag <前のタグ>"
+  echo "秘密を書き換えたあと:               ./deploy.sh --restart-app"
 fi
-echo -e "${GREEN}╠══════════════════════════════════════════════════════════════╣${NC}"
-echo -e "${GREEN}║${NC}  再デプロイ（コード更新時）:"
-echo -e "${GREEN}║${NC}    ./deploy.sh --skip-memory --skip-cognito --region ${REGION}"
-echo -e "${GREEN}╚══════════════════════════════════════════════════════════════╝${NC}"

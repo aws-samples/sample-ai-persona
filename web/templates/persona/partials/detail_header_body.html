@@ -1,0 +1,103 @@
+{% from "components/icons.html" import icon_arrow_left, icon_trash, icon_pencil %}
+{% from "components/status_label.html" import status_label %}
+{% from "components/dialog.html" import dialog %}
+{#
+  Content of the persona detail header (inside #persona-detail-header of detail_header.html).
+  After sharing is saved, only this content is re-read with GET /persona/{id}/header (listReload).
+  Arguments are the same as detail_header.html.
+#}
+{#- Row 1: back link, icon, name and occupation (a long occupation does not squeeze the action buttons). #}
+<a href="/persona/management" class="text-blue-600 hover:text-blue-800 text-sm mb-2 inline-flex items-center gap-1">
+    {{ icon_arrow_left("w-4 h-4") }} ペルソナ管理に戻る
+</a>
+<div class="flex items-center gap-4">
+    <div class="persona-avatar-editor-slot flex-shrink-0">
+        {% include "persona/partials/avatar_editor.html" %}
+    </div>
+    <div class="min-w-0">
+        <h1 class="text-3xl font-bold text-gray-900">{{ persona.name }}</h1>
+        <p class="text-gray-600">{{ persona.occupation }} / {{ persona.age }}歳</p>
+    </div>
+</div>
+{#- Row 2: owner and sharing (left), action buttons (right). On narrow screens the buttons wrap below. #}
+<div class="flex flex-wrap items-center justify-between gap-3 mt-4">
+    {%- if owner_label is defined %}
+    <p class="text-sm text-gray-700" data-testid="persona-owner-line">
+        所有者: {% if owner_label is none %}-{% elif owner_label == "所有者不明" %}{{ status_label("所有者不明") }}{% else %}{{ owner_label }}{% endif %}
+        {%- if shared_with %}<span class="ml-4">共有: {{ shared_with | join("、") }}</span>
+        {%- else %}<span class="ml-4">{{ status_label("共有なし") }}</span>{% endif %}
+    </p>
+    {%- else %}
+    <span></span>
+    {%- endif %}
+    <div class="flex flex-wrap items-center gap-2" data-testid="persona-detail-actions">
+        {#- Advanced-generation (beta) persona: analysis details (the dialog is in the detail body). Same place as the normal "生成ログ・評価". -#}
+        {% if (persona.generation_context or {}).get("mode") == "advanced" %}
+        <button type="button" aria-haspopup="dialog"
+                data-dialog-open="persona-analysis-record" data-testid="persona-analysis-detail-button"
+                class="whitespace-nowrap inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 px-4 py-2 rounded-md hover:bg-purple-100 transition-colors text-sm font-medium">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z" />
+            </svg>
+            分析の詳細
+        </button>
+        {% endif %}
+        {% include "persona/partials/generation_log_modal.html" %}
+        {#- Export is shown to everyone who can read. #}
+        <a href="/persona/{{ persona.id }}/export" download
+           data-testid="persona-export-button"
+           class="whitespace-nowrap inline-flex items-center gap-1.5 bg-gray-100 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-200 transition-colors text-sm font-medium">
+            エクスポート
+        </a>
+        {%- if manageable %}
+        <button hx-get="/persona/{{ persona.id }}/edit"
+                hx-target="#persona-detail-container"
+                hx-swap="innerHTML"
+                class="whitespace-nowrap inline-flex items-center gap-1.5 bg-blue-100 text-blue-700 px-4 py-2 rounded-md hover:bg-blue-200 transition-colors text-sm font-medium">
+            {{ icon_pencil("w-4 h-4") }} 編集
+        </button>
+        <button type="button" aria-haspopup="dialog" data-dialog-open="share-dialog"
+                data-share-url="/share/persona/{{ persona.id }}/dialog"
+                data-testid="persona-share-button"
+                class="whitespace-nowrap inline-flex items-center gap-1.5 bg-blue-100 text-blue-700 px-4 py-2 rounded-md hover:bg-blue-200 transition-colors text-sm font-medium">
+            共有
+        </button>
+        <button type="button" aria-haspopup="dialog" data-dialog-open="persona-delete-dialog"
+                data-testid="persona-delete-button"
+                class="whitespace-nowrap inline-flex items-center gap-1.5 bg-red-100 text-red-700 px-4 py-2 rounded-md hover:bg-red-200 transition-colors text-sm font-medium">
+            {{ icon_trash("w-4 h-4") }} 削除
+        </button>
+        {%- endif %}
+    </div>
+</div>
+{%- if manageable %}
+{#- Delete confirmation (common dialog). Shows in text what is deleted together; default focus is [キャンセル]. #}
+{% call dialog("persona-delete-dialog", "ペルソナを削除しますか？", describedby="persona-delete-dialog-description") %}
+<div id="persona-delete-dialog-description" class="text-sm text-gray-700 mb-4">
+    <p>「{{ persona.name }}」を削除します。次も一緒に削除され、元に戻せません。</p>
+    <ul class="list-disc pl-5 mt-2 space-y-1">
+        <li>データセット・ナレッジベースの紐付け</li>
+        <li>このペルソナの長期記憶</li>
+        {%- if shared_with %}
+        <li>共有先のグループからも見えなくなります</li>
+        {%- endif %}
+    </ul>
+</div>
+<div class="flex justify-end gap-2">
+    <button type="button" data-dialog-close data-dialog-initial-focus
+            data-testid="persona-delete-cancel"
+            class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded">キャンセル</button>
+    <button type="button"
+            hx-delete="/persona/{{ persona.id }}"
+            hx-target="body"
+            hx-swap="innerHTML"
+            data-testid="persona-delete-confirm"
+            class="whitespace-nowrap px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700">削除する</button>
+</div>
+{% endcall %}
+{%- endif %}
+{%- if not manageable %}
+<p class="text-sm text-gray-700 mt-2 bg-blue-50 border border-blue-200 rounded-md p-3" data-testid="persona-shared-notice">
+    共有されたペルソナです。閲覧と利用だけができます
+</p>
+{%- endif %}

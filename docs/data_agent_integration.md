@@ -38,6 +38,8 @@ AI ペルソナシステムには、インタビューテキスト・リサー�
 
 ## 前提条件
 
+> **閉域構成では使えません。** [閉域構成](closed_network.md)では、`cdk/parameters.ts` の `dataAgentRuntimeArn` を設定するとデプロイが止まります。システム設定画面にも連携設定の入力欄は出ず、閉域では使えない旨の案内が表示されます。
+
 ### データ分析エージェントのデプロイ
 
 本機能を利用するには、以下のソリューションを事前にデプロイする必要があります。
@@ -65,30 +67,16 @@ DATA_AGENT_RUNTIME_ARN=arn:aws:bedrock-agentcore:<region>:<account-id>:runtime/<
 DATA_AGENT_REGION=us-east-1  # データ分析エージェントをデプロイしたリージョン
 ```
 
-### deploy.sh によるデプロイ
+### AWS へのデプロイ
 
-`--data-agent-arn` オプションを指定してデプロイします。
-
-```bash
-./deploy.sh --data-agent-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/xxx"
-```
-
-データ分析エージェントのリージョンが AI ペルソナのデプロイ先と異なる場合:
-
-```bash
-./deploy.sh --data-agent-arn "arn:aws:..." --data-agent-region ap-northeast-1
-```
-
-再デプロイ時は既存スタックから設定が自動引き継ぎされるため、毎回指定する必要はありません。明示的に連携を解除する場合は `--data-agent-arn ""` を指定してください。
-
-### CDK パラメータによる設定
-
-`cdk/parameters.ts` で直接設定することもできます。
+`cdk/parameters.ts` で設定してコミットし、`./deploy.sh` を実行します（[CDK デプロイガイド](../cdk/README.md#設定cdkparametersts)）。
 
 ```typescript
 dataAgentRuntimeArn: 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/xxx',
-dataAgentRegion: 'us-east-1',  // 省略時はメインスタックのリージョンを使用
+dataAgentRegion: 'us-east-1',  // 省略時はアプリのリージョンを使用
 ```
+
+連携を解除するときは、`dataAgentRuntimeArn` を消してデプロイし直します。
 
 ### 設定画面からの接続テスト
 
@@ -143,4 +131,4 @@ dataAgentRegion: 'us-east-1',  // 省略時はメインスタックのリージ�
 3. エージェントがテーブル構造を確認し、条件に合致する顧客をCSVエクスポート
 4. 抽出完了後、カラムマッピング（LLM自動提案）→ Parquet変換 → Survey実行
 
-エージェントは基本属性に加えて購買履歴・嗜好・サポート履歴など、ペルソナの再現性を高める情報をできるだけ多くJOINして取得します。件数制限: 最小100件、最大10,000件。
+エージェントは基本属性に加えて購買履歴・嗜好・サポート履歴など、ペルソナの再現性を高める情報をできるだけ多くJOINして取得します。件数制限: 最小10件、最大10,000件。

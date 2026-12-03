@@ -2,7 +2,7 @@
 SurveyTemplate and Question data models for the Mass Survey feature.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import uuid
@@ -10,11 +10,11 @@ import uuid
 
 @dataclass
 class TemplateImage:
-    """テンプレートに添付する画像"""
+    """Image attached to a template"""
 
     id: str
-    name: str  # ユーザーが付けるラベル名
-    file_path: str  # S3パスまたはローカルパス
+    name: str  # Label given by the user
+    file_path: str  # S3 path or local path
     mime_type: str
     original_filename: str
 
@@ -52,7 +52,7 @@ class TemplateImage:
 
 @dataclass
 class Question:
-    """アンケートの個別質問"""
+    """One survey question"""
 
     id: str
     text: str
@@ -60,8 +60,8 @@ class Question:
     options: List[str] = field(default_factory=list)
     scale_min: int = 1
     scale_max: int = 5
-    allow_multiple: bool = False  # 複数回答を許可するか（選択式のみ）
-    max_selections: int = 0  # 最大選択数（0=無制限、選択式+複数回答時のみ有効）
+    allow_multiple: bool = False  # Multiple answers allowed (choice only)
+    max_selections: int = 0  # Max selections (0 = unlimited; multi-answer choice only)
 
     @classmethod
     def create_multiple_choice(
@@ -71,7 +71,7 @@ class Question:
         allow_multiple: bool = False,
         max_selections: int = 0,
     ) -> "Question":
-        """選択式質問を作成する"""
+        """Create a choice question"""
         return cls(
             id=str(uuid.uuid4()),
             text=text,
@@ -83,7 +83,7 @@ class Question:
 
     @classmethod
     def create_free_text(cls, text: str) -> "Question":
-        """自由記述質問を作成する"""
+        """Create a free-text question"""
         return cls(
             id=str(uuid.uuid4()),
             text=text,
@@ -92,7 +92,7 @@ class Question:
 
     @classmethod
     def create_scale_rating(cls, text: str) -> "Question":
-        """スケール評価質問を作成する"""
+        """Create a scale-rating question"""
         return cls(
             id=str(uuid.uuid4()),
             text=text,
@@ -132,7 +132,12 @@ class Question:
 
 @dataclass
 class SurveyTemplate:
-    """アンケートテンプレート"""
+    """Survey template.
+
+    ``owner_sub`` is its creator (absent for templates created before owners
+    were recorded); ``shared_group_ids`` are the departments it is shared with,
+    written only by ``ResourceSharing``.
+    """
 
     id: str
     name: str
@@ -140,6 +145,8 @@ class SurveyTemplate:
     created_at: datetime
     updated_at: datetime
     images: List[TemplateImage] = field(default_factory=list)
+    owner_sub: Optional[str] = None
+    shared_group_ids: frozenset[str] = field(default_factory=frozenset)
 
     @classmethod
     def create_new(
@@ -159,6 +166,26 @@ class SurveyTemplate:
             images=images or [],
         )
 
+    def owned_by(self, owner_sub: str) -> "SurveyTemplate":
+        """Return a new instance owned by ``owner_sub`` and unshared."""
+        return replace(self, owner_sub=owner_sub, shared_group_ids=frozenset())
+
+    def edited(
+        self,
+        name: str,
+        questions: List[Question],
+        images: List[TemplateImage],
+        now: Optional[datetime] = None,
+    ) -> "SurveyTemplate":
+        """Return the edited template; owner, shares and ``created_at`` stay."""
+        return replace(
+            self,
+            name=name,
+            questions=list(questions),
+            images=list(images),
+            updated_at=now or datetime.now(),
+        )
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert SurveyTemplate to dictionary for serialization."""
         d: Dict[str, Any] = {
@@ -170,6 +197,10 @@ class SurveyTemplate:
         }
         if self.images:
             d["images"] = [img.to_dict() for img in self.images]
+        if self.owner_sub:
+            d["owner_sub"] = self.owner_sub
+        if self.shared_group_ids:
+            d["shared_group_ids"] = sorted(self.shared_group_ids)
         return d
 
     @classmethod
@@ -182,4 +213,6 @@ class SurveyTemplate:
             created_at=datetime.fromisoformat(data["created_at"]),
             updated_at=datetime.fromisoformat(data["updated_at"]),
             images=[TemplateImage.from_dict(img) for img in data.get("images", [])],
+            owner_sub=str(data["owner_sub"]) if data.get("owner_sub") else None,
+            shared_group_ids=frozenset(data.get("shared_group_ids") or ()),
         )

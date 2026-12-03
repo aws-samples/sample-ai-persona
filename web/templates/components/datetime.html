@@ -1,0 +1,7 @@
+{#-
+  Datetime string for `<time datetime="...">`.
+  A datetime without timezone is treated as UTC and gets a trailing Z; one with a timezone stays as plain ISO 8601 (a form like `+00:00Z` cannot be parsed by browsers, so app.js could not convert it to Japan time).
+-#}
+{%- macro iso_datetime(value) -%}
+{{ value.isoformat() }}{% if value.tzinfo is none %}Z{% endif %}
+{%- endmacro -%}

@@ -1,4 +1,28 @@
-{% if nemotron_status.exists %}
+{#- Closed-network setup (download_allowed is false): do not show download actions or the Hugging Face guide; show whether the pre-placed file exists. #}
+{% if not nemotron_status.download_allowed %}
+<div data-testid="nemotron-placed-notice">
+    {#- The key (S3 file path) is shown only to the administrator who places the file. #}
+    <p class="text-sm text-gray-500 mb-2">閉域構成では、事前に配置したファイルを使います。{% if manageable %}キー: <span class="font-mono">{{ nemotron_status.dataset_key }}</span>{% endif %}</p>
+    {% if nemotron_status.available %}
+    <div data-testid="nemotron-placed-available" class="flex items-center gap-3 bg-green-50 border border-green-200 rounded-lg p-4">
+        <svg class="w-5 h-5 text-green-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+        </svg>
+        <div>
+            <p class="text-green-800 font-medium text-sm">配置済み</p>
+            <p class="text-green-600 text-xs">データサイズ: {{ nemotron_status.size_mb }} MB</p>
+        </div>
+    </div>
+    {% else %}
+    <div data-testid="nemotron-placed-missing" class="flex items-center gap-3 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+        <svg class="w-5 h-5 text-yellow-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+        </svg>
+        <p data-testid="nemotron-placement-guide" class="text-yellow-800 text-sm">ファイルが配置されていません。{% if manageable %}docs/closed_network.md の「Nemotron のデータを置く」の手順で、上のキーにファイルを置いてください。{% else %}管理者にファイルの配置を依頼してください。{% endif %}</p>
+    </div>
+    {% endif %}
+</div>
+{% elif nemotron_status.available %}
 <div class="flex items-center gap-3 bg-green-50 border border-green-200 rounded-lg p-4">
     <svg class="w-5 h-5 text-green-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
         <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
@@ -32,17 +56,21 @@
         <svg class="w-5 h-5 text-yellow-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
         </svg>
-        <p class="text-yellow-800 text-sm">データセットがまだダウンロードされていません。</p>
+        <p class="text-yellow-800 text-sm">データセットがまだダウンロードされていません。{% if not manageable %}ダウンロードは管理者に依頼してください。{% endif %}</p>
     </div>
+    {#- Download is admin-only. #}
+    {%- if manageable %}
     <button hx-post="/survey/persona-data/download-nemotron"
             hx-target="#nemotron-status"
             hx-swap="innerHTML"
+            data-testid="nemotron-download-button"
             class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors flex items-center gap-2 text-sm flex-shrink-0">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
         </svg>
         ダウンロード
     </button>
+    {%- endif %}
 </div>
 {% if error is defined and error %}
 <div class="mt-2 text-sm text-red-600">エラー: {{ error }}</div>

@@ -1,6 +1,7 @@
-<!-- チャットメッセージ部分テンプレート -->
+{% from "components/datetime.html" import iso_datetime %}
+<!-- Chat message partial -->
 {% if message.persona_id == 'user' %}
-<!-- ユーザーメッセージ -->
+<!-- User message -->
 <div class="message-item user-message animate-fade-in">
     <div class="flex justify-end mb-4">
         <div class="relative max-w-xs lg:max-w-md">
@@ -10,7 +11,7 @@
             {% if message.timestamp %}
             <div class="flex justify-end mt-1">
                 <span class="text-xs text-gray-500 bg-white px-2 py-1 rounded-full shadow-sm">
-                    <time datetime="{{ message.timestamp.isoformat() }}Z" data-fmt="time">{{ message.timestamp.strftime('%H:%M') }}</time>
+                    <time datetime="{{ iso_datetime(message.timestamp) }}" data-fmt="time">{{ message.timestamp.strftime('%H:%M') }}</time>
                 </span>
             </div>
             {% endif %}
@@ -18,11 +19,11 @@
     </div>
 </div>
 {% else %}
-<!-- ペルソナメッセージ -->
+<!-- Persona message -->
 <div class="message-item persona-message animate-fade-in">
     <div class="flex gap-3 mb-4">
         <div class="flex-shrink-0">
-            <!-- ペルソナアバター（DiceBear、ペルソナIDをseedに一貫生成。未読込時は頭文字フォールバック） -->
+            <!-- Persona avatar (DiceBear, generated consistently from the persona ID as seed; falls back to the initial before loading) -->
             <div class="persona-list-avatar ring-2 ring-white"
                  data-avatar-seed="{{ message.persona_id }}"
                  data-avatar-name="{{ message.persona_name }}"
@@ -33,7 +34,7 @@
                 <span class="font-semibold text-gray-900 text-sm">{{ message.persona_name }}</span>
                 <span class="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded-full">ペルソナ</span>
                 {% if message.timestamp %}
-                <span class="text-xs text-gray-400"><time datetime="{{ message.timestamp.isoformat() }}Z" data-fmt="time">{{ message.timestamp.strftime('%H:%M') }}</time></span>
+                <span class="text-xs text-gray-400"><time datetime="{{ iso_datetime(message.timestamp) }}" data-fmt="time">{{ message.timestamp.strftime('%H:%M') }}</time></span>
                 {% endif %}
             </div>
             <div class="bg-gray-50 border border-gray-200 rounded-2xl rounded-tl-md px-4 py-3 shadow-sm">

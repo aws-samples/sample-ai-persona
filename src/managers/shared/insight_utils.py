@@ -1,35 +1,51 @@
-"""インサイト生成・カテゴリー保存の共通ユーティリティ。
+"""Shared utilities for insight generation and category saving.
 
-DiscussionManager, AgentDiscussionManager から共通利用される
-インサイト処理ロジックを集約する。
+Collects the insight handling used by DiscussionManager and
+AgentDiscussionManager.
 """
 
 import logging
-from typing import Dict, List, Optional
+from dataclasses import replace
+from typing import Dict, List, Optional, Sequence
 
-from ...models.discussion import Discussion
+from ...models.discussion import MAX_INSIGHTS, Discussion
 from ...models.insight import Insight
 from ...models.insight_category import InsightCategory
+from ...models.message import Message
+from ...models.persona import Persona
+from .participant_profiles import (
+    ParticipantProfile,
+    attach_profile_to_quote,
+    build_participant_profiles,
+)
+
+#: Quotes shown under "根拠となる発言を見る" per insight; more adds noise, not evidence.
+MAX_SUPPORTING_MESSAGES = 3
+#: Characters kept per quote, so a model that pastes a whole statement stays readable.
+MAX_SUPPORTING_MESSAGE_LENGTH = 200
 
 
 def normalize_and_deduplicate_insights(
     raw_insights: List[Dict],
     categories: Optional[List[InsightCategory]] = None,
+    profiles: Sequence[ParticipantProfile] = (),
 ) -> List[Dict]:
-    """AIServiceから返された生インサイトデータを正規化・重複除去する。
+    """Normalize and de-duplicate the raw insight data returned by AIService.
 
-    ビジネスルール:
-    - カテゴリ名の部分一致による正規化
-    - confidence scoreの0.0-1.0クランプ
-    - description min-length (>10) フィルタ
-    - description重複除去
+    Business rules:
+    - Normalize category names by partial match
+    - Clamp the confidence score to 0.0-1.0
+    - Filter by description min-length (>10)
+    - De-duplicate descriptions
+    - Cap the quoted statements and add each speaker's profile to them
 
     Args:
-        raw_insights: AIServiceが返した生データ
-        categories: 有効なカテゴリー（Noneなら正規化スキップ）
+        raw_insights: Raw data returned by AIService.
+        categories: Valid categories (None skips normalization).
+        profiles: Participants' profiles, added to the quotes they said.
 
     Returns:
-        正規化済みインサイトリスト
+        Normalized insight list.
     """
     valid_category_names = [cat.name for cat in categories] if categories else []
 
@@ -57,14 +73,28 @@ def normalize_and_deduplicate_insights(
                 "category": category,
                 "description": description,
                 "confidence_score": confidence,
+                "supporting_messages": [
+                    attach_profile_to_quote(quote, profiles)
+                    for quote in _cap_supporting_messages(
+                        insight.get("supporting_messages")
+                    )
+                ],
             }
         )
 
     return _deduplicate_by_description(normalized)
 
 
+def _cap_supporting_messages(raw: object) -> List[str]:
+    """Keep at most MAX_SUPPORTING_MESSAGES quotes, each trimmed to the length limit."""
+    if not isinstance(raw, list):
+        return []
+    quotes = [q.strip() for q in raw if isinstance(q, str) and q.strip()]
+    return [q[:MAX_SUPPORTING_MESSAGE_LENGTH] for q in quotes[:MAX_SUPPORTING_MESSAGES]]
+
+
 def _normalize_category(category: str, valid_categories: List[str]) -> str:
-    """カテゴリ名を部分一致で正規化する。"""
+    """Normalize a category name by partial match."""
     for valid_cat in valid_categories:
         if valid_cat in category or category in valid_cat:
             return valid_cat
@@ -72,7 +102,7 @@ def _normalize_category(category: str, valid_categories: List[str]) -> str:
 
 
 def _deduplicate_by_description(insights: List[Dict]) -> List[Dict]:
-    """descriptionの重複を除去する。"""
+    """Remove duplicate descriptions."""
     unique = []
     seen: set = set()
     for insight in insights:
@@ -85,36 +115,42 @@ def _deduplicate_by_description(insights: List[Dict]) -> List[Dict]:
 
 def attach_insights_to_discussion(
     discussion: Discussion,
+    messages: List[Message],
     categories: Optional[List[InsightCategory]],
     ai_service: "AIService",  # type: ignore[name-defined]  # noqa: F821
     logger: logging.Logger,
+    personas: Optional[Sequence[Persona]] = None,
 ) -> Discussion:
-    """議論にインサイトを生成・付与し、カテゴリー設定を保存する。
+    """Generate insights for a discussion, attach them and save the category settings.
 
-    1. AIServiceでインサイト抽出（生データ）
-    2. Manager層で正規化・重複除去
-    3. 議論オブジェクトにインサイト追加
-    4. カテゴリーをagent_configに保存
-    5. 失敗時はインサイトなしの議論をそのまま返す（例外を握りつぶし警告ログ）
+    1. Extract insights (raw data) with AIService
+    2. Normalize and de-duplicate in the Manager layer
+    3. Add insights to the discussion (first 100 only)
+    4. Save the categories to agent_config
+    5. On failure return the discussion without insights (exception swallowed, warning logged)
 
     Args:
-        discussion: インサイトを付与する議論オブジェクト
-        categories: カスタムカテゴリー（Noneならデフォルト使用）
-        ai_service: AIServiceインスタンス
-        logger: ロガー
+        discussion: Discussion to attach insights to.
+        messages: The discussion's messages (kept outside the discussion body).
+        categories: Custom categories (defaults used if None).
+        ai_service: AIService instance.
+        logger: Logger.
+        personas: The participants, whose profiles go into the extraction.
 
     Returns:
-        Discussion: インサイト付き議論オブジェクト
+        Discussion: The discussion with insights.
     """
     try:
-        raw_insights = ai_service.extract_insights(
-            discussion.messages, categories=categories, topic=discussion.topic
+        insights = generate_insights(
+            messages, discussion.topic, categories, ai_service, personas=personas
         )
-        normalized = normalize_and_deduplicate_insights(raw_insights, categories)
-        insights = _parse_insights(normalized)
-
-        for insight in insights:
-            discussion = discussion.add_insight(insight)
+        if len(insights) > MAX_INSIGHTS:
+            logger.info(
+                f"Insights cut from {len(insights)} to {MAX_INSIGHTS}: {discussion.id}"
+            )
+        discussion = discussion.with_insights(
+            discussion.insights + insights[: MAX_INSIGHTS - len(discussion.insights)]
+        )
 
         if categories:
             discussion = save_categories_to_config(discussion, categories)
@@ -123,47 +159,62 @@ def attach_insights_to_discussion(
             f"Generated {len(insights)} insights for discussion: {discussion.id}"
         )
     except Exception as e:
-        logger.warning(f"インサイト生成に失敗しました: {e}")
+        logger.warning(f"インサイト生成に失敗しました: {type(e).__name__}")
 
     return discussion
+
+
+def generate_insights(
+    messages: List[Message],
+    topic: str,
+    categories: Optional[List[InsightCategory]],
+    ai_service: "AIService",  # type: ignore[name-defined]  # noqa: F821
+    personas: Optional[Sequence[Persona]] = None,
+) -> List[Insight]:
+    """Extract insights from messages and return them normalized and de-duplicated (no truncation).
+
+    With ``personas``, the extraction knows who each participant is and the
+    quoted statements carry the speaker's profile. Without them (for example a
+    participant that can no longer be read) insights use the names only.
+    """
+    profiles = build_participant_profiles(personas)
+    options = (
+        {"participant_profiles": [p.prompt_line for p in profiles]} if profiles else {}
+    )
+    raw_insights = ai_service.extract_insights(
+        messages, categories=categories, topic=topic, **options
+    )
+    return _parse_insights(
+        normalize_and_deduplicate_insights(raw_insights, categories, profiles)
+    )
 
 
 def save_categories_to_config(
     discussion: Discussion,
     categories: List[InsightCategory],
 ) -> Discussion:
-    """カテゴリーを議論のagent_configに保存する。
+    """Save the categories to the discussion's agent_config.
 
-    純粋関数: Discussionの新インスタンスを返す。
+    Pure function: returns a new Discussion instance.
     """
     if not categories:
         return discussion
 
     categories_data = [cat.to_dict() for cat in categories]
 
-    agent_config = discussion.agent_config or {}
+    agent_config = dict(discussion.agent_config or {})
     agent_config["insight_categories"] = categories_data
 
-    return Discussion(
-        id=discussion.id,
-        topic=discussion.topic,
-        participants=discussion.participants,
-        messages=discussion.messages,
-        insights=discussion.insights,
-        created_at=discussion.created_at,
-        mode=discussion.mode,
-        agent_config=agent_config,
-        documents=discussion.documents,
-    )
+    return replace(discussion, agent_config=agent_config)
 
 
 def get_default_insight_categories() -> List[InsightCategory]:
-    """デフォルトのインサイトカテゴリーを取得する。"""
+    """Get the default insight categories."""
     return InsightCategory.get_default_categories()
 
 
 def _parse_insights(insight_data_list: List[dict]) -> List[Insight]:
-    """構造化データからInsightオブジェクトのリストを生成する。"""
+    """Build a list of Insight objects from structured data."""
     insights: List[Insight] = []
     for data in insight_data_list:
         if not isinstance(data, dict):

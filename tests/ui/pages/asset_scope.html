@@ -1,0 +1,10 @@
+{% extends "_frame.html" %}
+{#
+  Test page for the usage-scope dialog. Holds the settings screen's dataset list
+  as is (the open buttons and the #dataset-list reload target).
+  Arguments:
+    list_html ... rendered settings/partials/dataset_list.html
+#}
+{% block component %}
+<div id="dataset-list" data-reload-url="/settings/datasets">{{ list_html | safe }}</div>
+{% endblock %}

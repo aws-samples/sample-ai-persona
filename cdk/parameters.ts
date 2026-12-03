@@ -1,165 +1,203 @@
 import { Environment } from 'aws-cdk-lib';
 
+/** Public or closed-network deployment. The closed one is the Stage AIPersonaDevClosed. */
+export type DeploymentMode = 'public' | 'closed';
+
+/**
+ * Where inference may be sent. global (the default) uses inference profiles that
+ * route to any region; jp uses profiles that stay in Japan (Tokyo and Osaka).
+ * Independent of the closed network: either Stage can use either value.
+ */
+export type InferenceScope = 'global' | 'jp';
+
+/**
+ * Input for building the closed-network Stage.
+ *
+ * Context values (-c closedCertificateArn=... and so on) are laid over the values of
+ * closedDevParameter. The Stage is built only when both the certificate ARN and the
+ * FQDN are given (one without the other is an error). The real values are not written
+ * in the repository; they are passed as arguments of deploy.sh --closed.
+ */
+export interface ClosedStageParameters {
+  /** Certificate of the closed ALB (ACM, in the Stage's region). Context closedCertificateArn. */
+  certificateArn: string;
+  /** FQDN users open (the Private Hosted Zone's name). Context closedDomainName. */
+  domainName: string;
+  /** Source CIDRs allowed to reach the ALB. Context closedAllowedCidrs (comma-separated). */
+  allowedCidrs: string[];
+  /** Whether to create a Windows EC2 for testing. Context closedCreateTestEnvironment. */
+  createTestEnvironment: boolean;
+  /** CIDR of the new VPC. Context closedVpcCidr. */
+  vpcCidr: string;
+  /**
+   * Key of the Nemotron Parquet placed in advance (in the app's bucket).
+   * Context closedNemotronDatasetKey. Left out or empty uses the default key
+   * (persona-dataset/nemotron-personas-japan.parquet).
+   */
+  nemotronDatasetKey?: string;
+  /**
+   * Number of AZs for the interface endpoints (1 or 2). Context closedEndpointAzCount;
+   * 2 when left out. With 1, the endpoints, the tasks and the test EC2 go in the VPC's
+   * first AZ, while the internal ALB stays in 2 AZs.
+   */
+  endpointAzCount?: number;
+  /**
+   * Whether to create a Route 53 Resolver Inbound Endpoint that receives forwarding
+   * from the corporate DNS. Context closedCreateResolverEndpoint; false (none) when
+   * left out.
+   */
+  createResolverEndpoint?: boolean;
+  /**
+   * Sources the Resolver accepts (CIDRs of the corporate DNS). Context
+   * closedResolverAllowedCidrs (comma-separated). One or more when
+   * createResolverEndpoint is true, empty when it is false.
+   */
+  resolverAllowedCidrs?: string[];
+}
+
 export interface AppParameter {
+  /** Where the Data and App stacks go (Edge is always us-east-1). */
   env?: Environment;
   envName: string;
-  
-  // DynamoDB設定
-  dynamoDbTablePrefix: string;
-  
-  // Cognito設定
-  cognitoDomainPrefix: string;
-  selfSignUpEnabled?: boolean; // セルフサインアップの有効/無効（デフォルト: false）
-  // Cognito認証設定（CognitoStackデプロイ後に設定）
-  cognitoUserPoolId: string;
-  cognitoUserPoolAppId: string;
-  cognitoUserPoolDomain: string;
-  
-  // ECS Express Mode設定
+
+  // Shape of the deployment (overridable with -c deploymentMode=... / -c appDesiredCount=...)
+  deploymentMode?: DeploymentMode;
+  /** Number of app tasks (1 to 10, default 1). No automatic scaling. */
+  appDesiredCount?: number;
+
+  // Size of the ECS Fargate task (CPU units, memory MiB)
   containerCpu: string;
   containerMemory: string;
-  
-  // CloudFront + WAF設定
-  enableWaf?: boolean;
-  allowedIpAddresses?: string[]; // CIDR形式 例: ['203.0.113.0/24', '198.51.100.1/32']
-  
-  // AgentCore Memory設定
-  // AgentCoreMemoryStackをデプロイ後、出力されたIDをここに設定してください
-  // Memory IDの取得: CloudFormation OutputまたはAWS CLIで確認
-  // Strategy IDの取得: 
-  //   Summary: aws bedrock-agentcore-control get-memory --memory-id <MEMORY_ID> --query 'memory.strategies[?type==`SUMMARIZATION`].strategyId' --output text
-  //   Semantic: aws bedrock-agentcore-control get-memory --memory-id <MEMORY_ID> --query 'memory.strategies[?type==`SEMANTIC`].strategyId' --output text
-  agentCoreMemoryId: string;
-  summaryMemoryStrategyId: string;
-  semanticMemoryStrategyId: string;
-  
-  // AgentCore Memory作成設定（AgentCoreMemoryStackで使用）
-  agentCoreMemoryEventExpiryDays?: number;
-  
-  // Bedrock設定
-  bedrockModelId: string;
-  agentModelId: string;
-  // 追加ペルソナベースモデル（GPT-5.6 Terra/Luna、Gemma 4 31B。いずれもBedrock Mantle
-  // 経由で呼び出す非Anthropicモデル）を選択可能にするか（既定false）。
-  // 有効時はtaskRoleにbedrock-mantle権限を付与する
-  enableAdditionalPersonaModels?: boolean;
-  
-  // マスアンケート機能設定
-  batchInferenceModelId: string;
-  surveyS3Prefix?: string;
-  batchInferenceS3Prefix?: string;
 
-  // データセット構造化分析ツール(analyze_dataset)のkill switch（既定: 有効）。
-  // 無効化するとペルソナに analyze_dataset ツールが登録されずプロンプトも付与されない。
+  // CloudFront + WAF
+  enableWaf?: boolean;
+  allowedIpAddresses?: string[]; // CIDRs, e.g. ['203.0.113.0/24', '198.51.100.1/32']
+
+  // AgentCore Memory (made by the Data stack; the app looks up the Memory ID and Strategy ID at run time)
+  agentCoreMemoryEventExpiryDays?: number;
+
+  // Bedrock
+  /**
+   * Inference scope. The context -c inferenceScope=<global|jp> wins; global when left
+   * out. To keep using jp, write it here (a deploy.sh run without the argument goes back
+   * to global and widens IAM).
+   */
+  inferenceScope?: InferenceScope;
+  /**
+   * The model IDs may be left out: then the scope's defaults (SCOPE_DEFAULTS in
+   * deployment-profile.ts) are used. A value given is used as is, without checking it
+   * against the scope, and the permission to call it is added to IAM.
+   */
+  bedrockModelId?: string;
+  agentModelId?: string;
+
+  // Mass survey (on-demand inference from Step Functions). All three may be left out
+  /** Model that writes the answers. Left out: the scope's default (Haiku 5.5). Only global.* or jp.* inference profile IDs. */
+  surveyModelId?: string;
+  /** Parallelism of one execution (Distributed Map MaxConcurrency, 1 to 1,000, default 64). */
+  surveyMaxConcurrency?: number;
+  /** Time limit of one execution (seconds, 600 to 86,400, default 7,200). Set together with the parallelism (cdk/README.md). */
+  surveyExecutionTimeoutSeconds?: number;
+
+  // Kill switch of the structured dataset analysis tool (analyze_dataset), default on.
+  // When off, personas get no analyze_dataset tool and no prompt for it.
   enableDatasetAnalysis?: boolean;
 
-  // データ分析エージェント連携設定
+  // Kill switch of advanced generation (beta), default on. Redeploying with false makes the
+  // app hide the advanced generation tab while keeping the Code Interpreter, the tables and
+  // CORS. Always off in the closed Stage.
+  enableAdvancedGeneration?: boolean;
+
+  // Data analysis agent integration
   dataAgentRuntimeArn?: string;
   dataAgentRegion?: string;
 
-  // MCP Gateway設定（AgentCore Gateway）
+  // MCP Gateway (AgentCore Gateway). Cannot be true in v1.0.0
   enableMcpGateway?: boolean;
+
+  // Input of the closed network (read only by a Stage whose deploymentMode is closed)
+  closed?: ClosedStageParameters;
 }
 
-// 開発環境
+// Development (Stage AIPersonaDev)
 export const devParameter: AppParameter = {
   env: {
     account: process.env.CDK_DEFAULT_ACCOUNT,
-    region: 'us-east-1',
+    region: 'ap-northeast-1',
   },
   envName: 'dev',
-  
-  dynamoDbTablePrefix: 'AIPersonaDev',
-  cognitoDomainPrefix: 'ai-persona-dev', // 一意のPrefixにする必要があるため末尾にランダムな文字列かアカウントIDを付与することを推奨：例: 'ai-persona-dev-ABC1234xyz-12345678910'
-  // Cognito認証設定（CognitoStackデプロイ後に設定）
-  // 1. cdk deploy AIPersonaCognito-dev を実行
-  // 2. 出力されたUserPoolId, UserPoolClientId, CognitoDomainUrlを設定
-  // 3. メインスタックを再デプロイ: cdk deploy AIPersona-dev
-  cognitoUserPoolId: '', // 例: 'us-east-1_XXXXXXXXX'
-  cognitoUserPoolAppId: '', // 例: 'xxxxxxxxxxxxxxxxxxxxxxxxxx'
-  cognitoUserPoolDomain: '', // 例: 'ai-persona-dev-xxx.auth.us-east-1.amazoncognito.com'
-  
+
+  deploymentMode: 'public',
+  appDesiredCount: 1,
+
   containerCpu: '1024',
   containerMemory: '4096',
-  
-  // CloudFront + WAF設定
-  enableWaf: false,
-  
-  // AgentCore Memory設定
-  // TODO: AgentCoreMemoryStackをデプロイ後、以下のIDを設定してください
-  // 1. cdk deploy AIPersonaMemory-dev を実行
-  // 2. 出力されたMemoryIdをagentCoreMemoryIdに設定
-  // 3. AWS CLIコマンド（出力されたGetStrategyIdCommand）を実行してSummary Strategy IDを取得
-  // 4. AWS CLIコマンド（出力されたGetSemanticStrategyIdCommand）を実行してSemantic Strategy IDを取得
-  // 5. 取得したStrategy IDをそれぞれ設定
-  // 6. メインスタックをデプロイ: cdk deploy AIPersona-dev
-  agentCoreMemoryId: '', // 例: 'memory_ai_persona-FWI4503z4n'
-  summaryMemoryStrategyId: '', // 例: 'summary-cGiRRh8umv'
-  semanticMemoryStrategyId: '', // 例: 'semantic-XYZ1234abc' - TODO: デプロイ後に設定
+
+  // CloudFront + WAF (default on; false to save cost)
+  enableWaf: true,
+
   agentCoreMemoryEventExpiryDays: 30,
 
-  bedrockModelId: 'global.anthropic.claude-sonnet-5',
-  agentModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  enableAdditionalPersonaModels: false,
+  // Inference scope and model IDs left out (scope global, the scope's default models)
 
-  // マスアンケート機能設定
-  batchInferenceModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  surveyS3Prefix: 'survey-results/',
-  batchInferenceS3Prefix: 'batch-inference/',
-
-  // データセット構造化分析ツール（既定: 有効）
+  // Structured dataset analysis tool (default on)
   enableDatasetAnalysis: true,
 
-  // データ分析エージェント連携設定（Runtime ARNを設定すると自動で有効化）
-  dataAgentRuntimeArn: '', // 例: 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/xxx'
-  // dataAgentRegion: 'us-east-1', // 省略時はメインスタックのリージョンを使用
+  // Data analysis agent integration (on as soon as a Runtime ARN is set)
+  dataAgentRuntimeArn: '', // e.g. 'arn:aws:bedrock-agentcore:ap-northeast-1:123456789012:runtime/xxx'
+  // dataAgentRegion: 'ap-northeast-1', // the main stack's region when left out
 
-  // MCP Gateway設定（AgentCore Gateway）
+  // MCP Gateway (AgentCore Gateway)
   enableMcpGateway: false,
 };
 
-// 本番環境
+// Closed-network development (Stage AIPersonaDevClosed). Copies the public dev values and
+// changes envName so its names (AgentCore Memory and so on) do not collide with public dev.
+// The certificate ARN and the FQDN stay empty here and are passed with deploy.sh --closed
+// (-c closedCertificateArn=... -c closedDomainName=...). While empty, the Stage is not built.
+export const closedDevParameter: AppParameter = {
+  ...devParameter,
+  envName: 'dev-closed',
+  deploymentMode: 'closed',
+  closed: {
+    certificateArn: '',
+    domainName: '',
+    allowedCidrs: [],
+    createTestEnvironment: false,
+    vpcCidr: '10.0.0.0/16',
+    // dev puts the interface endpoints in 1 AZ (about half the monthly cost). For 2 AZs,
+    // deploy.sh --endpoint-az-count 2 (-c closedEndpointAzCount=2)
+    endpointAzCount: 1,
+  },
+};
+
+// Production (no Stage is built in v1.0.0; the production Stage comes later)
 export const prodParameter: AppParameter = {
   env: {
     account: process.env.CDK_DEFAULT_ACCOUNT,
-    region: 'us-east-1',
+    region: 'ap-northeast-1',
   },
   envName: 'prod',
-  
-  dynamoDbTablePrefix: 'AIPersona',
-  cognitoDomainPrefix: 'ai-persona-prod', // 一意のPrefixにする必要があるため末尾にランダムな文字列かアカウントIDを付与することを推奨：例: 'ai-persona-dev-ABC1234xyz-12345678910'
-  cognitoUserPoolId: '',
-  cognitoUserPoolAppId: '',
-  cognitoUserPoolDomain: '',
-  
+
+  deploymentMode: 'public',
+  appDesiredCount: 2,
+
   containerCpu: '2048',
   containerMemory: '8192',
-  
-  // CloudFront + WAF設定
+
+  // CloudFront + WAF
   enableWaf: true,
-  
-  // AgentCore Memory設定
-  // TODO: AgentCoreMemoryStackをデプロイ後、以下のIDを設定してください
-  agentCoreMemoryId: '', // 例: 'memory_ai_persona-ABC1234xyz'
-  summaryMemoryStrategyId: '', // 例: 'summary-XYZ9876abc'
-  semanticMemoryStrategyId: '', // 例: 'semantic-DEF5678xyz'
+
   agentCoreMemoryEventExpiryDays: 90,
 
-  bedrockModelId: 'global.anthropic.claude-sonnet-5',
-  agentModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  enableAdditionalPersonaModels: false,
+  // Inference scope and model IDs left out (scope global, the scope's default models)
 
-  // マスアンケート機能設定
-  batchInferenceModelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
-  surveyS3Prefix: 'survey-results/',
-  batchInferenceS3Prefix: 'batch-inference/',
-
-  // データセット構造化分析ツール（既定: 有効）
+  // Structured dataset analysis tool (default on)
   enableDatasetAnalysis: true,
 
-  // データ分析エージェント連携設定
+  // Data analysis agent integration
   dataAgentRuntimeArn: '',
 
-  // MCP Gateway設定（AgentCore Gateway）
+  // MCP Gateway (AgentCore Gateway)
   enableMcpGateway: false,
 };

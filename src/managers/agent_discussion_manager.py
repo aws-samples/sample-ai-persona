@@ -1,16 +1,47 @@
 """
 Agent Discussion Manager for AI Persona System.
 Handles AI agent mode discussion setup, execution, and persistence.
+
+Rules:
+
+- Running needs ``ai:execute``; the participants were read with the
+  decision before the run (``PersonaManager.get_personas_for_use``).
+- Each participant's agent is built with an ``ExecutionContext``; the
+  runner writes long-term memory only for the personas they own.
+- The discussion ID is decided at the start and is also the memory
+  session ID.
+- Right before every persona statement the participants are checked
+  again (one ``ResourceLookup.get_many``); an unreadable participant stops the
+  run, nothing is saved, and the stream sends ``stopped``.
+- The result is saved through ``DiscussionRecords``.
 """
 
 import json
 import logging
-from typing import Generator, List, Dict, Mapping, Optional, Any, TYPE_CHECKING
+import uuid
+from typing import (
+    Any,
+    Dict,
+    Generator,
+    List,
+    Mapping,
+    Optional,
+    TYPE_CHECKING,
+)
 
-from ..models.errors import CodedError, ErrorCode
-from ..models.persona import Persona
-from ..models.discussion import Discussion
+from ..models.authz import (
+    AccessTarget,
+    ExecutionContext,
+    Permission,
+    Principal,
+    ResourceType,
+)
+from ..models.discussion import Discussion, DocumentRef
+from ..models.errors import CodedError, ErrorCode, ParticipantNotFoundError
+from ..config import config
 from ..models.message import Message
+from ..models.model_registry import ModelSpec, list_selectable_models
+from ..models.persona import Persona
 from ..models.insight_category import InsightCategory
 from ..prompts.discussion_interview_prompts import build_persona_system_prompt
 from ..services.agent_service import (
@@ -21,19 +52,31 @@ from ..services.agent_service import (
     AgentInitializationError,
     AgentCommunicationError,
 )
-from ..services.database_service import DatabaseService, DatabaseError
 from ..services.service_factory import service_factory
 from .components import discussion_validation
+from .components.access_policy import AccessPolicy
+from .components.discussion_records import DiscussionRecords
+from .components.file_attachments import FileAttachments
+from .components.participant_reader import ParticipantReader
 from .components.persona_agent_integration import PersonaAgentIntegration
+from .components.persona_model_policy import PersonaModelPolicy
+from .components.resource_lookup import ResourceLookup
+from .components.sharing_runtime import (
+    AccessParts,
+    DiscussionParts,
+    access_parts_from,
+    discussion_parts_from,
+)
 from .shared.agent_cleanup import dispose_agents
 from .shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
     validate_model_selection,
 )
 
 if TYPE_CHECKING:
     from ..services.dataset_analysis.service import DatasetAnalysisService
+    from ..services.stores.persona_binding_store import PersonaBindingStore
+    from ..services.stores.dataset_store import DatasetStore
+    from ..services.stores.knowledge_base_store import KnowledgeBaseStore
 
 
 class AgentDiscussionManagerError(CodedError):
@@ -48,6 +91,22 @@ class DiscussionFlowError(AgentDiscussionManagerError):
     pass
 
 
+#: An event of the round loop: ``(kind, payload)``.
+_Event = tuple[str, Any]
+
+
+def _sse(data: Dict[str, Any]) -> str:
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _access_parts() -> AccessParts:
+    return access_parts_from(service_factory)
+
+
+def _discussion_parts() -> DiscussionParts:
+    return discussion_parts_from(service_factory)
+
+
 class AgentDiscussionManager:
     """
     Manager class for handling AI agent mode discussion operations.
@@ -57,34 +116,99 @@ class AgentDiscussionManager:
     def __init__(
         self,
         agent_service: AgentService | None = None,
-        database_service: Optional[DatabaseService] = None,
+        dataset_store: Optional["DatasetStore"] = None,
         dataset_analysis_service: Optional["DatasetAnalysisService"] = None,
+        knowledge_base_store: Optional["KnowledgeBaseStore"] = None,
+        file_attachments: Optional[FileAttachments] = None,
+        binding_store: Optional["PersonaBindingStore"] = None,
+        discussion_records: Optional[DiscussionRecords] = None,
+        participants: Optional[ParticipantReader] = None,
+        resource_lookup: Optional[ResourceLookup] = None,
+        ai_service: Any = None,
+        persona_model_policy: Optional[PersonaModelPolicy] = None,
     ):
         """
         Initialize agent discussion manager.
 
         Args:
-            agent_service: Agent service instance for agent management (optional, uses singleton if not provided)
-            database_service: Database service instance for persistence (optional, uses singleton if not provided)
-            dataset_analysis_service: Dataset analysis service for analyze_dataset tools (optional, uses singleton if not provided)
+            agent_service: Agent service (the singleton when omitted)
+            dataset_store: Datasets for the dataset tools (the singleton when omitted)
+            dataset_analysis_service: Dataset tools (the singleton when omitted)
+            knowledge_base_store: Registered knowledge bases for the KB tool
+                (the singleton when omitted)
+            file_attachments: The per-task ``FileAttachments``
+            binding_store: ``PersonaBindings`` for KB / dataset tools
+            discussion_records: The per-task ``DiscussionRecords``
+            participants: The per-task ``ParticipantReader``
+            resource_lookup: Usage scopes of organization assets
+            ai_service: Extracts insights (the singleton when omitted)
+            persona_model_policy: Whether the GPT models may be chosen (built on
+                the settings store singleton on first use when omitted)
         """
         self.logger = logging.getLogger(__name__)
-
-        # Use singleton services if not provided
         self.agent_service = agent_service or service_factory.get_agent_service()
-        self.database_service = (
-            database_service or service_factory.get_database_service()
-        )
+        self.dataset_store = dataset_store or service_factory.get_dataset_store()
         self.dataset_analysis_service = (
             dataset_analysis_service or service_factory.get_dataset_analysis_service()
         )
         self._agent_integration = PersonaAgentIntegration(
-            database_service=self.database_service,
+            dataset_store=self.dataset_store,
+            knowledge_base_store=knowledge_base_store
+            or service_factory.get_knowledge_base_store(),
             agent_service=self.agent_service,
             dataset_analysis_service=self.dataset_analysis_service,
+            binding_store=binding_store or service_factory.get_persona_binding_store(),
+            resource_lookup=resource_lookup,
+        )
+        self._resource_lookup = resource_lookup
+        self._attachments = file_attachments
+        self._records = discussion_records
+        self._reader = participants
+        self._ai_service = ai_service
+        self._model_policy = persona_model_policy
+
+    @property
+    def _persona_model_policy(self) -> PersonaModelPolicy:
+        if self._model_policy is None:
+            self._model_policy = PersonaModelPolicy(
+                service_factory.get_app_settings_store()
+            )
+        return self._model_policy
+
+    def selectable_models(self) -> List[ModelSpec]:
+        """The models the setup screen offers (GPT only when the administrator allows it)."""
+        return list_selectable_models(
+            self._persona_model_policy.gpt_allowed(), config.INFERENCE_SCOPE
         )
 
-    def create_persona_agents(
+    @property
+    def _file_attachments(self) -> FileAttachments:
+        if self._attachments is None:
+            self._attachments = _access_parts().files
+        return self._attachments
+
+    @property
+    def _discussion_records(self) -> DiscussionRecords:
+        if self._records is None:
+            self._records = _discussion_parts().records
+        return self._records
+
+    @property
+    def _participant_reader(self) -> ParticipantReader:
+        if self._reader is None:
+            self._reader = _discussion_parts().participants
+        return self._reader
+
+    def _lookup_for_assets(self) -> None:
+        if self._resource_lookup is None:
+            self._resource_lookup = _access_parts().lookup
+            self._agent_integration.bind_lookup(self._resource_lookup)
+
+    # ==========================================================================
+    # Agent assembly
+    # ==========================================================================
+
+    def _create_persona_agents(
         self,
         personas: List[Persona],
         system_prompts: Dict[str, str],
@@ -94,22 +218,23 @@ class AgentDiscussionManager:
         enable_dataset: bool = False,
         enable_kb: bool = False,
         persona_models: Optional[Dict[str, str]] = None,
+        *,
+        principal: Principal,
     ) -> List[PersonaAgent]:
         """
-        Create persona agents from personas and system prompts.
+        Create one agent per persona for ``principal``.
 
         Args:
-            personas: List of Persona objects
+            personas: List of Persona objects (read with the decision)
             system_prompts: Dictionary mapping persona_id to system_prompt
-            enable_memory: Whether to enable long-term memory for agents (default: False)
-            session_id: Discussion session ID for memory association (required if enable_memory=True)
-            memory_mode: Memory mode (default: "full")
-                - "full": 検索 + 保存
-                - "retrieve_only": 検索のみ（保存しない）
-                - "disabled": メモリ機能無効
-            enable_dataset: Whether to enable external dataset access (default: False)
-            enable_kb: Whether to enable knowledge base access (default: False)
-            persona_models: persona_id -> model_id のマップ（省略時は既定モデル）
+            enable_memory: Whether to use long-term memory
+            session_id: Memory session (the discussion ID)
+            memory_mode: The user's choice; personas the user does not own only
+                retrieve (``ExecutionContext.write_memory``)
+            enable_dataset: Whether to enable external dataset access
+            enable_kb: Whether to enable knowledge base access
+            persona_models: persona_id -> model_id map (default model if omitted)
+            principal: The runner
 
         Returns:
             List[PersonaAgent]: Created persona agents
@@ -132,12 +257,6 @@ class AgentDiscussionManager:
 
         self._validate_model_selection(persona_models)
 
-        self.logger.info(
-            f"Creating {len(personas)} persona agents "
-            f"(enable_memory={enable_memory}, memory_mode={memory_mode}, enable_dataset={enable_dataset}, enable_kb={enable_kb})"
-        )
-
-        # Validate memory configuration
         if enable_memory and not session_id:
             self.logger.warning(
                 "Long-term memory requested but session_id is not provided. "
@@ -145,19 +264,17 @@ class AgentDiscussionManager:
             )
             enable_memory = False
 
-        persona_agents = []
-        failed_personas = []
+        persona_agents: List[PersonaAgent] = []
+        failed_personas: List[str] = []
 
         for persona in personas:
             try:
-                # Get system prompt for this persona
                 system_prompt = system_prompts.get(
                     persona.id,
                     build_persona_system_prompt(persona),
                 )
-
-                # Create persona agent with memory and dataset/KB configuration
-                persona_agent = self._agent_integration.create_agent(
+                persona_agent = self._agent_integration.build_agent(
+                    ExecutionContext.for_persona(principal, _target_of(persona)),
                     persona,
                     system_prompt,
                     enable_memory=enable_memory,
@@ -168,41 +285,40 @@ class AgentDiscussionManager:
                     model_id=(persona_models or {}).get(persona.id),
                 )
                 persona_agents.append(persona_agent)
-
                 self.logger.info(f"Created persona agent: {persona.name}")
 
             except AgentConfigurationError as e:
-                # 追加ペルソナベースモデル無効等の設定不足は個別ペルソナの失敗として
-                # 握り潰さず、DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED（CONFIG）として即時通知する。
-                # ここまでに作成済みのpersona_agentsはこの後どこにも渡らないため、raise前に解放する。
+                # Configuration shortfalls such as a missing OpenAI SDK extra for the GPT models are not
+                # swallowed as an individual persona failure; they are reported immediately as
+                # DISCUSSION_MODEL_SETUP_MISSING (CONFIG).
                 self.logger.error(
-                    f"Configuration error creating agent for persona {persona.name}: {e}"
+                    f"Configuration error creating agent for persona {persona.name}: "
+                    f"{type(e).__name__}"
                 )
-                self.cleanup_agents(persona_agents)
+                self._cleanup_agents(persona_agents)
                 raise AgentDiscussionManagerError(
-                    f"model configuration error for persona {persona.name} "
-                    f"({type(e).__name__})",
-                    code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+                    f"model configuration error ({type(e).__name__})",
+                    code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
                 ) from e
             except AgentInitializationError as e:
-                error_msg = f"Failed to create agent for persona {persona.name}: {e}"
-                self.logger.error(error_msg)
+                self.logger.error(
+                    f"Failed to create agent for persona {persona.name}: "
+                    f"{type(e).__name__}"
+                )
                 failed_personas.append(persona.name)
             except Exception as e:
-                error_msg = (
-                    f"Unexpected error creating agent for persona {persona.name}: {e}"
+                self.logger.error(
+                    f"Unexpected error creating agent for persona {persona.name}: "
+                    f"{type(e).__name__}"
                 )
-                self.logger.error(error_msg)
                 failed_personas.append(persona.name)
 
-        # Check if we have enough agents
         if len(persona_agents) < 2:
             self.logger.error(
                 "Failed to create enough persona agents. Failed: %s",
                 ", ".join(failed_personas),
             )
-            # 最低数に満たない場合、作成済みのpersona_agentsはこの後どこにも渡らないため解放する
-            self.cleanup_agents(persona_agents)
+            self._cleanup_agents(persona_agents)
             raise AgentDiscussionManagerError(
                 f"only {len(persona_agents)} persona agents created, minimum is 2",
                 code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
@@ -212,11 +328,9 @@ class AgentDiscussionManager:
             self.logger.warning(
                 f"Some persona agents failed to initialize: {', '.join(failed_personas)}"
             )
-
-        self.logger.info(f"Successfully created {len(persona_agents)} persona agents")
         return persona_agents
 
-    def create_facilitator_agent(
+    def _create_facilitator_agent(
         self,
         rounds: int,
         additional_instructions: str = "",
@@ -225,63 +339,41 @@ class AgentDiscussionManager:
         """
         Create facilitator agent for discussion management.
 
-        Args:
-            rounds: Number of discussion rounds
-            additional_instructions: Additional instructions for facilitator
-            facilitator_model: 使用するモデルID（省略時は既定モデル）
-
-        Returns:
-            FacilitatorAgent: Created facilitator agent
-
         Raises:
             AgentDiscussionManagerError: If facilitator creation fails
         """
-        if rounds < 1:
+        min_rounds = discussion_validation.MIN_ROUNDS
+        max_rounds = discussion_validation.MAX_ROUNDS
+        if rounds < min_rounds:
             raise AgentDiscussionManagerError(
-                f"rounds {rounds} below minimum 1",
+                f"rounds {rounds} below minimum {min_rounds}",
                 code=ErrorCode.DISCUSSION_ROUNDS_TOO_FEW,
-                context={"min_rounds": 1},
+                context={"min_rounds": min_rounds},
             )
 
-        if rounds > 10:
+        if rounds > max_rounds:
             raise AgentDiscussionManagerError(
-                f"rounds {rounds} exceeds maximum 10",
+                f"rounds {rounds} exceeds maximum {max_rounds}",
                 code=ErrorCode.DISCUSSION_ROUNDS_TOO_MANY,
-                context={"max_rounds": 10},
+                context={"max_rounds": max_rounds},
             )
 
         self._validate_model_selection(
             {"facilitator": facilitator_model} if facilitator_model else None
         )
 
-        self.logger.info(f"Creating facilitator agent with {rounds} rounds")
-
         try:
-            facilitator = self.agent_service.create_facilitator_agent(
+            return self.agent_service.create_facilitator_agent(
                 rounds, additional_instructions, model_id=facilitator_model
             )
-
-            self.logger.info("Successfully created facilitator agent")
-            return facilitator
-
         except AgentConfigurationError as e:
-            # _create_modelが投げるコード付き例外（例: 追加ペルソナベースモデル無効のCONFIG）は
-            # DISCUSSION_AGENT_SETUP_FAILEDに丸めず自ドメインのCONFIGコードへ変換する
             self.logger.error("Facilitator model configuration error", exc_info=True)
             raise AgentDiscussionManagerError(
                 f"facilitator model configuration error ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
-            ) from e
-        except AgentInitializationError as e:
-            self.logger.error("Failed to create facilitator agent", exc_info=True)
-            raise AgentDiscussionManagerError(
-                f"facilitator agent creation failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
+                code=ErrorCode.DISCUSSION_MODEL_SETUP_MISSING,
             ) from e
         except Exception as e:
-            self.logger.error(
-                "Unexpected error creating facilitator agent", exc_info=True
-            )
+            self.logger.error("Failed to create facilitator agent", exc_info=True)
             raise AgentDiscussionManagerError(
                 f"facilitator agent creation failed ({type(e).__name__})",
                 code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
@@ -290,314 +382,242 @@ class AgentDiscussionManager:
     def _validate_model_selection(
         self, model_ids: Optional[Mapping[str, Optional[str]]]
     ) -> None:
-        """選択されたmodel_idが利用可能か検証する。
-
-        未対応のmodel_idはVALIDATION、追加ペルソナベースモデルだが
-        ENABLE_ADDITIONAL_PERSONA_MODELS無効時はCONFIG。
-
-        Args:
-            model_ids: 検証対象の {識別子: model_id} マップ（Noneは既定モデルとしてスキップ）
-        """
+        """Check that the selected model_id is available."""
         validate_model_selection(
             model_ids,
             AgentDiscussionManagerError,
             ErrorCode.DISCUSSION_MODEL_UNSUPPORTED,
             ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=self._persona_model_policy.gpt_allowed,
         )
 
-    def start_agent_discussion(
+    # ==========================================================================
+    # Running rounds
+    # ==========================================================================
+
+    def _rounds(
         self,
+        principal: Principal,
         personas: List[Persona],
         topic: str,
         persona_agents: List[PersonaAgent],
         facilitator: FacilitatorAgent,
-        enable_memory: bool = False,
+        *,
+        streaming: bool,
         document_ids: Optional[List[str]] = None,
-        persona_models: Optional[Dict[str, str]] = None,
-        facilitator_model: Optional[str] = None,
-    ) -> Discussion:
-        """
-        Start and execute an AI agent mode discussion.
+    ) -> Generator[_Event, None, None]:
+        """Run the rounds; always disposes the agents.
 
-        Args:
-            personas: List of participating personas
-            topic: Discussion topic
-            persona_agents: List of persona agents
-            facilitator: Facilitator agent
-            enable_memory: Whether long-term memory is enabled for this discussion
-            document_ids: Optional list of document IDs to include in discussion
-            persona_models: persona_id -> model_id のマップ（agent_config保存・入力サイズ検証用）
-            facilitator_model: facilitatorのmodel_id（agent_config保存用）
-
-        Returns:
-            Discussion: Discussion object with generated messages
-
-        Raises:
-            AgentDiscussionManagerError: If discussion execution fails
-
-        Requirements:
-            - 6.3: Pass memory configuration through discussion flow
+        Yields:
+            ``("documents", list[DocumentRef] | None)`` first, then
+            ``("message_start", dict)`` / ``("message_delta", dict)`` /
+            ``("message_end", Message)``, and finally ``("complete",
+            list[Message])`` or ``("stopped", None)``.
         """
         try:
-            # Validate input（トピック長等の検証失敗時もfinallyでagentを解放するためtry内で行う）
             self._validate_discussion_input(
                 personas, topic, persona_agents, facilitator
             )
-
-            # Load documents if provided
-            documents_metadata, document_context, document_contents = (
+            documents, document_context, document_contents = (
                 self._load_and_attach_documents(
-                    document_ids, persona_agents, persona_models
+                    document_ids, persona_agents, principal=principal
                 )
             )
-
-            self.logger.info(
-                f"Starting agent discussion with {len(persona_agents)} agents on topic: '{topic[:50]}...' "
-                f"(enable_memory={enable_memory}, documents={len(documents_metadata) if documents_metadata else 0})"
+            yield ("documents", documents)
+            discussion_topic = (
+                f"{topic}\n{document_context}" if document_context else topic
             )
+            facilitator.start_discussion(discussion_topic, persona_agents)
+            participant_ids = [p.id for p in personas]
 
-            # Create agent_config with facilitator settings and memory configuration
-            agent_config = {
-                "rounds": facilitator.rounds,
-                "additional_instructions": facilitator.additional_instructions,
-                "enable_memory": enable_memory,
-                "persona_models": persona_models,
-                "facilitator_model": facilitator_model,
-            }
-
-            # Create new discussion instance with documents
-            discussion = Discussion.create_new(
-                topic=topic.strip(),
-                participants=[persona.id for persona in personas],
-                mode="agent",
-                agent_config=agent_config,
-                documents=documents_metadata,
-            )
-
-            # Add document context to topic if documents present
-            discussion_topic = topic
-            if document_context:
-                discussion_topic = f"{topic}\n{document_context}"
-
-            # Start discussion with facilitator
-            start_message = facilitator.start_discussion(
-                discussion_topic, persona_agents
-            )
-            self.logger.info(f"Facilitator started discussion: {start_message}")
-
-            # Execute discussion rounds
-            all_messages: list[Any] = []
-            round_summaries: list[str] = []
-
+            all_messages: List[Message] = []
+            round_summaries: List[str] = []
             total_rounds = facilitator.rounds
             for current_round in range(1, total_rounds + 1):
-                self.logger.info(f"Starting round {current_round}/{total_rounds}")
-
-                # ラウンド開始時: 全エージェントの会話履歴をクリア（コンテキスト膨張防止）
                 if current_round > 1:
                     for agent in persona_agents:
                         agent.clear_conversation_history()
                         if document_contents:
                             agent.set_document_contents(document_contents.copy())
                     facilitator.clear_conversation_history()
-                    self.logger.info(
-                        f"Cleared conversation history for round {current_round}"
-                    )
 
-                # Track who has spoken in this round and round messages
-                spoken_in_round: list[str] = []
-                round_messages = []
-
-                # Each persona speaks once per round
+                spoken_in_round: List[str] = []
+                round_messages: List[Message] = []
                 for _ in range(len(persona_agents)):
                     speaker = self._select_next_speaker(persona_agents, spoken_in_round)
-
                     if speaker is None:
                         break
-
+                    # Re-check all participants right before a statement
+                    if not self._participant_reader.can_read_all(
+                        principal, participant_ids
+                    ):
+                        self.logger.info(
+                            "Agent discussion stopped: a participant is gone"
+                        )
+                        yield ("stopped", None)
+                        return
                     prompt = self._build_persona_prompt(
                         speaker,
                         topic,
                         all_messages[-10:],
                         current_round,
                         total_rounds,
-                        round_summaries=round_summaries if round_summaries else None,
+                        round_summaries=round_summaries or None,
                         latest_facilitator_message=round_summaries[-1]
                         if round_summaries
                         else None,
                     )
-
-                    # Get persona's response (context=None, already in prompt)
                     try:
-                        statement = speaker.respond(prompt, None)
-
-                        # Create message for persona statement
-                        message = Message.create_new(
-                            persona_id=speaker.get_persona_id(),
-                            persona_name=speaker.get_persona_name(),
-                            content=statement,
-                            message_type="statement",
-                            round_number=current_round,
+                        message = yield from self._statement(
+                            speaker, prompt, current_round, streaming
                         )
-                        all_messages.append(message)
-                        round_messages.append(message)
-
-                        self.logger.info(
-                            f"Persona {speaker.get_persona_name()} spoke in round {current_round}"
-                        )
-
-                        # Mark this persona as having spoken
-                        spoken_in_round.append(speaker.get_persona_id())
-
                     except AgentCommunicationError as e:
-                        error_msg = f"Failed to get response from {speaker.get_persona_name()}: {e}"
-                        self.logger.error(error_msg)
-                        # Continue with other personas
+                        self.logger.error(
+                            f"Failed to get response from {speaker.get_persona_name()}: "
+                            f"{type(e).__name__}"
+                        )
                         spoken_in_round.append(speaker.get_persona_id())
                         continue
+                    all_messages.append(message)
+                    round_messages.append(message)
+                    spoken_in_round.append(speaker.get_persona_id())
 
-                # ラウンド終了後にファシリテータがラウンド全体を要約
                 if round_messages:
-                    try:
-                        summary_prompt = self._build_summary_prompt(
-                            current_round,
-                            round_messages,
-                            topic,
-                            total_rounds,
-                            previous_summaries=round_summaries
-                            if round_summaries
-                            else None,
-                        )
-                        round_summary = facilitator.invoke(summary_prompt)
+                    summary = yield from self._summary(
+                        facilitator,
+                        current_round,
+                        round_messages,
+                        topic,
+                        total_rounds,
+                        round_summaries,
+                        streaming,
+                    )
+                    if summary is not None:
+                        round_summaries.append(summary.content)
+                        all_messages.append(summary)
 
-                        # 要約を蓄積（次ラウンドのコンテキストとして使用）
-                        round_summaries.append(round_summary)
+            yield ("complete", all_messages)
 
-                        # Create message for round summary
-                        summary_message = Message.create_new(
-                            persona_id="facilitator",
-                            persona_name="ファシリテータ",
-                            content=round_summary,
-                            message_type="summary",
-                            round_number=current_round,
-                        )
-                        all_messages.append(summary_message)
-
-                        self.logger.info(
-                            f"Facilitator summarized round {current_round}"
-                        )
-
-                    except AgentCommunicationError as e:
-                        self.logger.warning(
-                            f"Failed to summarize round {current_round}: {e}"
-                        )
-                        # Continue without round summary
-
-                self.logger.info(
-                    f"Completed round {current_round}/{facilitator.rounds}"
-                )
-
-            # Add all messages to discussion
-            for message in all_messages:
-                discussion = discussion.add_message(message)
-
-            # Validate discussion results
-            self._validate_discussion_results(discussion, personas)
-
-            self.logger.info(
-                f"Agent discussion completed successfully: {discussion.id} with {len(all_messages)} messages"
-            )
-            return discussion
-
-        except AgentCommunicationError as e:
-            self.logger.error(
-                "Agent communication error during discussion", exc_info=True
-            )
-            raise AgentDiscussionManagerError(
-                f"agent discussion failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            ) from e
-        except DiscussionFlowError as e:
-            self.logger.error("Discussion flow error", exc_info=True)
-            raise AgentDiscussionManagerError(
-                f"agent discussion failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            ) from e
         except AgentDiscussionManagerError:
-            # 入力検証・ドキュメント検証（VALIDATION/CAPACITY等）が投げたコード付き例外は
-            # そのまま再送出する（DISCUSSION_OPERATION_FAILEDに丸めるとユーザーが取れる
-            # 行動の情報が失われる）
+            raise
+        except CodedError:
             raise
         except Exception as e:
-            self.logger.error("Unexpected error during agent discussion", exc_info=True)
+            self.logger.error("Error during agent discussion", exc_info=True)
             raise AgentDiscussionManagerError(
                 f"agent discussion failed ({type(e).__name__})",
                 code=ErrorCode.DISCUSSION_OPERATION_FAILED,
             ) from e
         finally:
-            # エージェントリソースを確実に解放
-            self.cleanup_agents(persona_agents, facilitator)
+            self._cleanup_agents(persona_agents, facilitator)
 
-    def save_agent_discussion(self, discussion: Discussion) -> str:
-        """
-        Save an AI agent mode discussion to the database.
-
-        Args:
-            discussion: Discussion object to save
-
-        Returns:
-            str: The discussion ID
-
-        Raises:
-            AgentDiscussionManagerError: If save operation fails
-        """
-        if not discussion:
-            raise AgentDiscussionManagerError(
-                "discussion object is falsy",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
+    def _statement(
+        self,
+        speaker: PersonaAgent,
+        prompt: str,
+        current_round: int,
+        streaming: bool,
+    ) -> Generator[_Event, None, Message]:
+        persona_id = speaker.get_persona_id()
+        if streaming:
+            yield (
+                "message_start",
+                {
+                    "persona_id": persona_id,
+                    "persona_name": speaker.get_persona_name(),
+                    "message_type": "statement",
+                    "round_number": current_round,
+                },
             )
+            text = ""
+            for token in speaker.respond_streaming(prompt, None):
+                text += token
+                yield ("message_delta", {"persona_id": persona_id, "content": token})
+        else:
+            text = speaker.respond(prompt, None)
+        message = Message.create_new(
+            persona_id=persona_id,
+            persona_name=speaker.get_persona_name(),
+            content=text,
+            message_type="statement",
+            round_number=current_round,
+        )
+        if streaming:
+            yield ("message_end", message)
+        return message
 
-        if discussion.mode != "agent":
-            raise AgentDiscussionManagerError(
-                f"invalid discussion mode {discussion.mode!r}, expected 'agent'",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            )
-
-        # Validate discussion before saving
-        self._validate_discussion_for_save(discussion)
-
+    def _summary(
+        self,
+        facilitator: FacilitatorAgent,
+        current_round: int,
+        round_messages: List[Message],
+        topic: str,
+        total_rounds: int,
+        round_summaries: List[str],
+        streaming: bool,
+    ) -> Generator[_Event, None, Optional[Message]]:
+        prompt = self._build_summary_prompt(
+            current_round,
+            round_messages,
+            topic,
+            total_rounds,
+            previous_summaries=round_summaries or None,
+        )
         try:
-            discussion_id = self.database_service.save_discussion(discussion)
-            self.logger.info(
-                f"Agent discussion saved successfully: {discussion.topic} (ID: {discussion_id})"
+            if streaming:
+                yield (
+                    "message_start",
+                    {
+                        "persona_id": "facilitator",
+                        "persona_name": "ファシリテータ",
+                        "message_type": "summary",
+                        "round_number": current_round,
+                    },
+                )
+                text = ""
+                for token in facilitator.invoke_streaming(prompt):
+                    text += token
+                    yield (
+                        "message_delta",
+                        {"persona_id": "facilitator", "content": token},
+                    )
+            else:
+                text = facilitator.invoke(prompt)
+        except AgentCommunicationError as e:
+            self.logger.warning(
+                f"Failed to summarize round {current_round}: {type(e).__name__}"
             )
-            return discussion_id
-
-        except DatabaseError as e:
-            self.logger.error(
-                "Database error while saving agent discussion", exc_info=True
-            )
-            raise AgentDiscussionManagerError(
-                f"agent discussion save failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            ) from e
-        except Exception as e:
-            self.logger.error(
-                "Unexpected error while saving agent discussion", exc_info=True
-            )
-            raise AgentDiscussionManagerError(
-                f"agent discussion save failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            ) from e
+            return None
+        message = Message.create_new(
+            persona_id="facilitator",
+            persona_name="ファシリテータ",
+            content=text,
+            message_type="summary",
+            round_number=current_round,
+        )
+        if streaming:
+            yield ("message_end", message)
+        return message
 
     def _load_and_attach_documents(
         self,
         document_ids: Optional[List[str]],
         persona_agents: List[PersonaAgent],
-        persona_models: Optional[Dict[str, str]] = None,
+        *,
+        principal: Optional[Principal] = None,
     ) -> tuple:
-        """ドキュメントを読み込みエージェントに添付する。"""
-        documents_metadata = None
+        """Load documents and attach them to the agent.
+
+        Only files that meet the same condition as attaching at save time
+        (``FileAttachments.attachable_file``: the user's own, unexpired, not yet
+        attached anywhere) are read. If even one does not, stop with
+        ``FILE_NOT_FOUND`` before running the discussion.
+
+        Returns:
+            ``(documents, document_context, document_contents)``; documents are
+            :class:`DocumentRef` (no S3 key).
+        """
+        documents: Optional[List[DocumentRef]] = None
         document_context = None
         document_contents: List[Dict[str, Any]] = []
 
@@ -608,44 +628,33 @@ class AgentDiscussionManager:
                 prepare_document_contents,
             )
 
-            documents_metadata = load_documents_metadata(
-                document_ids, self.database_service
-            )
+            def read_file(file_id: str) -> Any:
+                try:
+                    if principal is None:
+                        raise CodedError("no user", code=ErrorCode.FILE_NOT_FOUND)
+                    return self._file_attachments.attachable_file(principal, file_id)
+                except CodedError as e:
+                    if e.code is not ErrorCode.FILE_NOT_FOUND:
+                        raise AgentDiscussionManagerError(
+                            f"document read failed ({type(e).__name__})",
+                            code=ErrorCode.DISCUSSION_OPERATION_FAILED,
+                        ) from e
+                    raise AgentDiscussionManagerError(
+                        "document not attachable", code=ErrorCode.FILE_NOT_FOUND
+                    ) from e
 
-            if documents_metadata:
-                # 環境既定モデル（config.AGENT_MODEL_ID）はGemma4等のMantle系モデルに設定されうるため、
-                # 添付種別・サイズ検証は「フォームで明示的に選ばれたモデル」だけでなく実際に呼び出される
-                # モデルを対象にする必要がある（persona_models=Noneのまま検証をスキップすると、環境既定を
-                # Mantle系にした運用でサイズ・種別制限を回避できてしまう）。
-                effective_persona_models = resolve_effective_persona_models(
-                    (agent.get_persona_id() for agent in persona_agents),
-                    persona_models,
-                )
-                total_size = sum(doc.get("file_size", 0) for doc in documents_metadata)
-                validate_document_size_for_models(
-                    total_size,
-                    effective_persona_models,
-                    AgentDiscussionManagerError,
-                    ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-                )
+            metadata = load_documents_metadata(document_ids, read_file)
 
-                document_context = build_document_context(documents_metadata)
-                self.logger.info(
-                    f"Loaded {len(documents_metadata)} documents for discussion"
-                )
-
-                s3_service = service_factory.get_s3_service()
-                document_contents = prepare_document_contents(
-                    documents_metadata, s3_service
-                )
-                if document_contents:
-                    self.logger.info(
-                        f"Prepared {len(document_contents)} document contents for agents"
-                    )
-                    for agent in persona_agents:
+            if metadata:
+                document_context = build_document_context(metadata)
+                documents = [DocumentRef.from_dict(doc) for doc in metadata]
+                s3_service = service_factory.get_optional_s3_service()
+                document_contents = prepare_document_contents(metadata, s3_service)
+                for agent in persona_agents:
+                    if document_contents:
                         agent.set_document_contents(document_contents.copy())
 
-        return documents_metadata, document_context, document_contents
+        return documents, document_context, document_contents
 
     def _validate_discussion_input(
         self,
@@ -657,403 +666,60 @@ class AgentDiscussionManager:
         """
         Validate input parameters for discussion start.
 
-        Args:
-            personas: List of personas
-            topic: Discussion topic
-            persona_agents: List of persona agents
-            facilitator: Facilitator agent
-
         Raises:
             AgentDiscussionManagerError: If validation fails
         """
-        # ペルソナ集合・topic は両モード共通の検証（上限5・個別・重複を含む）。
         discussion_validation.validate_personas_and_topic(
             personas, topic, error_cls=AgentDiscussionManagerError
         )
-
-        # Validate persona agents (内部状態: エージェント生成が先に失敗している)
-        if not persona_agents:
+        if not persona_agents or len(persona_agents) < 2:
             raise AgentDiscussionManagerError(
-                "persona agent list is empty",
+                f"{len(persona_agents or [])} persona agents given, minimum is 2",
                 code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
             )
-
-        if len(persona_agents) < 2:
-            raise AgentDiscussionManagerError(
-                f"{len(persona_agents)} persona agents given, minimum is 2",
-                code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
-            )
-
-        # Validate facilitator
         if not facilitator:
             raise AgentDiscussionManagerError(
                 "facilitator agent is not set",
                 code=ErrorCode.DISCUSSION_AGENT_SETUP_FAILED,
             )
 
-    def _validate_discussion_results(
-        self, discussion: Discussion, original_personas: List[Persona]
-    ) -> None:
-        """
-        Validate discussion results after execution.
-
-        Args:
-            discussion: Generated discussion
-            original_personas: Original personas that participated
-
-        Raises:
-            DiscussionFlowError: If validation fails
-        """
-        # エージェント議論は content<100 ゲートを持たない（現状維持）。ペルソナ別
-        # カウントは statement 限定（summary 等を除外して発言有無を判定）。
-        discussion_validation.validate_results(
-            discussion,
-            original_personas,
-            error_cls=DiscussionFlowError,
-            require_min_content=False,
-            count_statements_only=True,
-        )
-
-    def start_agent_discussion_streaming(
-        self,
-        personas: List[Persona],
-        topic: str,
-        persona_agents: List[PersonaAgent],
-        facilitator: FacilitatorAgent,
-        enable_memory: bool = False,
-        document_ids: Optional[List[str]] = None,
-        persona_models: Optional[Dict[str, str]] = None,
-        facilitator_model: Optional[str] = None,
-    ) -> Any:
-        """
-        Start and execute an AI agent mode discussion with streaming.
-        Yields each message as it's generated.
-
-        Args:
-            personas: List of participating personas
-            topic: Discussion topic
-            persona_agents: List of persona agents
-            facilitator: Facilitator agent
-            enable_memory: Whether long-term memory is enabled for this discussion
-            document_ids: Optional list of document IDs to include in discussion
-            persona_models: persona_id -> model_id のマップ（agent_config保存・入力サイズ検証用）
-            facilitator_model: facilitatorのmodel_id（agent_config保存用）
-
-        Yields:
-            tuple: (message_type, message_or_discussion)
-                - ("message", Message): Individual message
-                - ("complete", Discussion): Final discussion object
-
-        Raises:
-            AgentDiscussionManagerError: If discussion execution fails
-
-        Requirements:
-            - 6.3: Pass memory configuration through discussion flow
-        """
-        try:
-            # Validate input（トピック長等の検証失敗時もfinallyでagentを解放するためtry内で行う）
-            self._validate_discussion_input(
-                personas, topic, persona_agents, facilitator
-            )
-
-            # Load documents if provided
-            documents_metadata, document_context, document_contents = (
-                self._load_and_attach_documents(
-                    document_ids, persona_agents, persona_models
-                )
-            )
-
-            self.logger.info(
-                f"Starting streaming agent discussion with {len(persona_agents)} agents "
-                f"(enable_memory={enable_memory}, documents={len(documents_metadata) if documents_metadata else 0})"
-            )
-
-            # Create agent_config with facilitator settings and memory configuration
-            agent_config = {
-                "rounds": facilitator.rounds,
-                "additional_instructions": facilitator.additional_instructions,
-                "enable_memory": enable_memory,
-                "persona_models": persona_models,
-                "facilitator_model": facilitator_model,
-            }
-
-            # Create new discussion instance with documents
-            discussion = Discussion.create_new(
-                topic=topic.strip(),
-                participants=[persona.id for persona in personas],
-                mode="agent",
-                agent_config=agent_config,
-                documents=documents_metadata,
-            )
-
-            # Add document context to topic if documents present
-            discussion_topic = topic
-            if document_context:
-                discussion_topic = f"{topic}\n{document_context}"
-
-            # Start discussion with facilitator
-            start_message = facilitator.start_discussion(
-                discussion_topic, persona_agents
-            )
-            self.logger.info(f"Facilitator started discussion: {start_message}")
-
-            # Execute discussion rounds
-            all_messages: list[Any] = []
-            round_summaries: list[str] = []
-
-            total_rounds = facilitator.rounds
-            for current_round in range(1, total_rounds + 1):
-                self.logger.info(f"Starting round {current_round}/{total_rounds}")
-
-                # ラウンド開始時: 全エージェントの会話履歴をクリア（コンテキスト膨張防止）
-                if current_round > 1:
-                    for agent in persona_agents:
-                        agent.clear_conversation_history()
-                        if document_contents:
-                            agent.set_document_contents(document_contents.copy())
-                    facilitator.clear_conversation_history()
-                    self.logger.info(
-                        f"Cleared conversation history for round {current_round}"
-                    )
-
-                # Track who has spoken in this round and round messages
-                spoken_in_round: list[str] = []
-                round_messages = []
-
-                # Each persona speaks once per round
-                for _ in range(len(persona_agents)):
-                    speaker = self._select_next_speaker(persona_agents, spoken_in_round)
-
-                    if speaker is None:
-                        break
-
-                    prompt = self._build_persona_prompt(
-                        speaker,
-                        topic,
-                        all_messages[-10:],
-                        current_round,
-                        total_rounds,
-                        round_summaries=round_summaries if round_summaries else None,
-                        latest_facilitator_message=round_summaries[-1]
-                        if round_summaries
-                        else None,
-                    )
-
-                    # Get persona's response with token streaming
-                    try:
-                        # Signal message start
-                        yield (
-                            "message_start",
-                            {
-                                "persona_id": speaker.get_persona_id(),
-                                "persona_name": speaker.get_persona_name(),
-                                "message_type": "statement",
-                                "round_number": current_round,
-                            },
-                        )
-
-                        # Stream tokens
-                        full_text = ""
-                        for token in speaker.respond_streaming(prompt, None):
-                            full_text += token
-                            yield (
-                                "message_delta",
-                                {
-                                    "persona_id": speaker.get_persona_id(),
-                                    "content": token,
-                                },
-                            )
-
-                        # Create message and signal end
-                        message = Message.create_new(
-                            persona_id=speaker.get_persona_id(),
-                            persona_name=speaker.get_persona_name(),
-                            content=full_text,
-                            message_type="statement",
-                            round_number=current_round,
-                        )
-                        all_messages.append(message)
-                        round_messages.append(message)
-
-                        yield ("message_end", message)
-
-                        self.logger.info(
-                            f"Persona {speaker.get_persona_name()} spoke in round {current_round}"
-                        )
-
-                        # Mark this persona as having spoken
-                        spoken_in_round.append(speaker.get_persona_id())
-
-                    except AgentCommunicationError as e:
-                        self.logger.error(
-                            f"Failed to get response from {speaker.get_persona_name()}: {e}"
-                        )
-                        spoken_in_round.append(speaker.get_persona_id())
-                        continue
-
-                # ラウンド終了後にファシリテータがラウンド全体を要約（ストリーミング）
-                if round_messages:
-                    try:
-                        # Signal facilitator message start
-                        yield (
-                            "message_start",
-                            {
-                                "persona_id": "facilitator",
-                                "persona_name": "ファシリテータ",
-                                "message_type": "summary",
-                                "round_number": current_round,
-                            },
-                        )
-
-                        # Stream facilitator summary tokens
-                        summary_prompt = self._build_summary_prompt(
-                            current_round,
-                            round_messages,
-                            topic,
-                            total_rounds,
-                            previous_summaries=round_summaries
-                            if round_summaries
-                            else None,
-                        )
-                        round_summary = ""
-                        for token in facilitator.invoke_streaming(summary_prompt):
-                            round_summary += token
-                            yield (
-                                "message_delta",
-                                {
-                                    "persona_id": "facilitator",
-                                    "content": token,
-                                },
-                            )
-
-                        # 要約を蓄積（次ラウンドのコンテキストとして使用）
-                        round_summaries.append(round_summary)
-
-                        # Create message for round summary
-                        summary_message = Message.create_new(
-                            persona_id="facilitator",
-                            persona_name="ファシリテータ",
-                            content=round_summary,
-                            message_type="summary",
-                            round_number=current_round,
-                        )
-                        all_messages.append(summary_message)
-
-                        yield ("message_end", summary_message)
-
-                        self.logger.info(
-                            f"Facilitator summarized round {current_round}"
-                        )
-
-                    except AgentCommunicationError as e:
-                        self.logger.warning(
-                            f"Failed to summarize round {current_round}: {e}"
-                        )
-
-                self.logger.info(
-                    f"Completed round {current_round}/{facilitator.rounds}"
-                )
-
-            # Add all messages to discussion
-            for message in all_messages:
-                discussion = discussion.add_message(message)
-
-            self.logger.info(
-                f"Streaming agent discussion completed: {discussion.id} with {len(all_messages)} messages"
-            )
-
-            # Yield the complete discussion
-            yield ("complete", discussion)
-
-        except AgentDiscussionManagerError:
-            # 入力検証・ドキュメント検証（VALIDATION/CAPACITY等）が投げたコード付き例外は
-            # そのまま再送出する（DISCUSSION_OPERATION_FAILEDに丸めるとユーザーが取れる
-            # 行動の情報が失われる）
-            raise
-        except Exception as e:
-            self.logger.error("Error during streaming agent discussion", exc_info=True)
-            raise AgentDiscussionManagerError(
-                f"streaming agent discussion failed ({type(e).__name__})",
-                code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            ) from e
-
-        finally:
-            # エージェントリソースを確実に解放
-            self.cleanup_agents(persona_agents, facilitator)
-
-    def _validate_discussion_for_save(self, discussion: Discussion) -> None:
-        """
-        Validate a discussion object before saving.
-
-        Args:
-            discussion: Discussion object to validate
-
-        Raises:
-            AgentDiscussionManagerError: If validation fails
-        """
-        discussion_validation.validate_for_save(
-            discussion,
-            error_cls=AgentDiscussionManagerError,
-            code=ErrorCode.DISCUSSION_OPERATION_FAILED,
-            require_mode="agent",
-        )
-
-    def cleanup_agents(
+    def _cleanup_agents(
         self,
         persona_agents: List[PersonaAgent],
         facilitator: Optional[FacilitatorAgent] = None,
     ) -> None:
-        """
-        エージェントリソースを解放してメモリリークを防ぐ
-
-        Args:
-            persona_agents: ペルソナエージェントリスト
-            facilitator: ファシリテータエージェント（未作成の場合はNone。
-                create_persona_agents内の失敗時はfacilitatorがまだ存在しないため）
-        """
+        """Release agent resources to prevent memory leaks."""
         try:
-            # ペルソナエージェントのリソース解放
             dispose_agents(
                 persona_agents,
                 self.logger,
-                error_message=lambda _agent,
-                e: f"ペルソナエージェントの解放中にエラー: {e}",
+                error_message=lambda _agent, e: (
+                    f"ペルソナエージェントの解放中にエラー: {type(e).__name__}"
+                ),
             )
-
-            # ファシリテータエージェントのリソース解放
             if facilitator is not None:
                 dispose_agents(
                     [facilitator],
                     self.logger,
                     error_message=lambda _agent, e: (
-                        f"ファシリテータエージェントの解放中にエラー: {e}"
+                        f"ファシリテータエージェントの解放中にエラー: {type(e).__name__}"
                     ),
                 )
-
-            self.logger.info("全エージェントのリソース解放が完了しました")
-
         except Exception as e:
-            self.logger.error(f"エージェントリソース解放中に予期しないエラー: {e}")
+            self.logger.error(
+                f"エージェントリソース解放中に予期しないエラー: {type(e).__name__}"
+            )
 
-    # =========================================================================
-    # ワークフロー制御メソッド（agent_service.py FacilitatorAgent から移動）
-    # =========================================================================
+    # ==========================================================================
+    # Workflow control methods (moved from FacilitatorAgent in agent_service.py)
+    # ==========================================================================
 
     def _select_next_speaker(
         self,
         persona_agents: List[PersonaAgent],
         spoken_in_round: List[str],
     ) -> Optional[PersonaAgent]:
-        """
-        次の発言者をランダムに選択する。
-
-        Args:
-            persona_agents: 参加ペルソナエージェントリスト
-            spoken_in_round: 現在のラウンドで既に発言したペルソナIDリスト
-
-        Returns:
-            選択されたペルソナエージェント（全員発言済みの場合はNone）
-        """
+        """Pick the next speaker at random (None if everyone has spoken)."""
         import random
 
         available_agents = [
@@ -1061,13 +727,9 @@ class AgentDiscussionManager:
             for agent in persona_agents
             if agent.get_persona_id() not in spoken_in_round
         ]
-
         if not available_agents:
             return None
-
-        selected = random.choice(available_agents)
-        self.logger.info(f"次の発言者を選択: {selected.get_persona_name()}")
-        return selected
+        return random.choice(available_agents)
 
     def _build_persona_prompt(
         self,
@@ -1080,16 +742,16 @@ class AgentDiscussionManager:
         latest_facilitator_message: Optional[str] = None,
     ) -> str:
         """
-        ペルソナエージェントへの発言促進プロンプトを生成する。
+        Generate the prompt that urges a persona agent to speak.
 
         Args:
-            persona_agent: 対象ペルソナエージェント
-            topic: 議論テーマ
-            context: 直近の発言メッセージ
-            current_round: 現在のラウンド番号
-            total_rounds: 総ラウンド数
-            round_summaries: 各ラウンドの要約リスト
-            latest_facilitator_message: ファシリテータの最新要約
+            persona_agent: Target persona agent
+            topic: Discussion topic
+            context: Most recent messages
+            current_round: Current round number
+            total_rounds: Total number of rounds
+            round_summaries: List of round summaries
+            latest_facilitator_message: Facilitator's latest summary
         """
         persona_id = persona_agent.get_persona_id()
         is_first_round = current_round == 1
@@ -1144,18 +806,41 @@ class AgentDiscussionManager:
                 "他の参加者の体験も踏まえて意見を述べてください。"
             )
         elif current_round < total_rounds:
+            # Asking "has your view changed?" invites easy agreement; ask for a
+            # concrete reaction to one named statement instead.
             parts.append(
-                "議論が深まってきました。他の参加者の意見を踏まえて、あなたの考えに変化はありますか？"
-                "新たに気づいたことや、まだ議論されていない重要な観点があれば提起してください。"
+                "他の参加者の発言から1つを選び、その人の名前を挙げて応答してください。"
+                "応答は次のどれかにしてください。\n"
+                "- あなたの経験では違った（反例）\n"
+                "- その意見が成り立つ条件と、成り立たない条件\n"
+                "- 同意するが、理由や背景が違う\n"
+                "無理に同意したり意見を変えたりする必要はありません。"
+                "考えが変わった場合は、何がきっかけかを具体的に述べてください。"
             )
         else:
+            # A counted list ("次の3つ") made personas announce their structure,
+            # so the points are asked for in one sentence.
             parts.append(
-                "最終ラウンドです。これまでの議論を踏まえて、あなたが最も重要だと感じたポイントと、"
-                "具体的にどうすべきかについて、あなたの立場から結論を述べてください。"
+                "これがこの議論での最後の発言です。この議論で最も重要だと感じた点、"
+                "まだ納得していない点や他の参加者と意見が分かれたままの点、"
+                "あなたなら具体的にどうしたいかを、あなたの立場から話してください。"
             )
 
-        if latest_facilitator_message:
-            parts.append("\nファシリテータの問いかけの観点にも着目してください。")
+        if latest_facilitator_message and _is_addressed_to(
+            latest_facilitator_message, persona_agent.get_persona_name()
+        ):
+            # Only the addressed persona is told; telling everyone made the
+            # others say there was no question for them.
+            parts.append(
+                "\nファシリテータから、あなたあての問いがあります。まずそれに答えてください。"
+                "問いを言い直したり、問われたことに触れたりせず、答えから話し始めてください。"
+            )
+
+        if not is_first_round:
+            parts.append(
+                "\n指示や議論の進め方（ラウンド、問いかけの有無など）には触れず、"
+                "普段の会話として自然に話してください。"
+            )
 
         return "\n".join(parts)
 
@@ -1168,14 +853,14 @@ class AgentDiscussionManager:
         previous_summaries: Optional[List[str]] = None,
     ) -> str:
         """
-        ラウンド要約用プロンプトを構築する。
+        Build the prompt for a round summary.
 
         Args:
-            round_number: ラウンド番号
-            round_messages: そのラウンドのメッセージリスト
-            topic: 議論トピック
-            total_rounds: 総ラウンド数
-            previous_summaries: 過去ラウンドの要約リスト
+            round_number: Round number
+            round_messages: Messages of that round
+            topic: Discussion topic
+            total_rounds: Total number of rounds
+            previous_summaries: Summaries of earlier rounds
         """
         statements = [
             msg
@@ -1206,36 +891,83 @@ class AgentDiscussionManager:
 
         if round_number < total_rounds:
             parts.append(
-                "以下の観点で簡潔に要約してください:\n"
-                "- 各参加者の主要な意見や立場\n"
-                "- 参加者間の共通点や対立点\n"
-                "- まだ掘り下げられていない重要な観点\n"
-                "- 各ペルソナに次のラウンドで答えてほしい具体的な問い（1-2個）\n"
+                "以下の観点で要約してください:\n"
+                "- 各参加者の主要な意見（誰が何を言ったか）\n"
+                "- 対立点（誰と誰が、何について、どう違うか）\n"
+                "- 1人だけが述べた意見や、意外な発言（消さずに残す）\n"
+                "- 名指しの問いを1-2個（「〇〇さんへ: …」の形。対立や意外な発言を掘り下げるもの）\n"
                 f"残り{total_rounds - round_number}ラウンドです。"
             )
-            if total_rounds - round_number <= 2:
-                parts.append("論点を絞り込み、結論に向けて議論を収束させてください。")
-            parts.append("3-5文で要約し、最後に問いかけで締めてください。")
+            # Narrowing earlier leaves no round to explore before the conclusion.
+            if total_rounds - round_number == 1:
+                parts.append(
+                    "最終ラウンドに向けて、意見が分かれている論点を1〜2個に絞ってください。"
+                )
+            # The summary is the only thing carried into the next round, so it
+            # is long enough to keep concrete details.
+            parts.append("5-8文で要約し、最後に名指しの問いで締めてください。")
         else:
             parts.append(
                 "最終ラウンドが完了しました。以下の観点で議論全体をまとめてください:\n"
                 "- 議論を通じて明らかになった主要な結論\n"
                 "- 参加者間で合意に至った点と残った対立点\n"
+                "- 少数意見や意外な発言（1人だけの意見も含める）\n"
                 "- 議論テーマの目的に対する具体的な示唆\n"
-                "5-7文で最終まとめを作成してください。"
+                "5-8文で最終まとめを作成してください。"
             )
 
         return "\n".join(parts)
 
-    # =========================================================================
-    # フルフローAPI（Router層のワークフローロジックをManager層に統合）
-    # =========================================================================
+    # ==========================================================================
+    # Full-flow API (entry points called from the Router)
+    # ==========================================================================
+
+    def _prepare_run(
+        self,
+        principal: Principal,
+        personas: List[Persona],
+        rounds: int,
+        additional_instructions: str,
+        enable_memory: bool,
+        memory_mode: str,
+        enable_dataset: bool,
+        enable_kb: bool,
+        persona_models: Optional[Dict[str, str]],
+        facilitator_model: Optional[str],
+    ) -> tuple[str, List[PersonaAgent], FacilitatorAgent]:
+        AccessPolicy.require(
+            principal, Permission.AI_EXECUTE, resource_type=ResourceType.DISCUSSION
+        )
+        self._validate_memory_mode(memory_mode)
+        self._lookup_for_assets()
+        discussion_id = str(uuid.uuid4())  # Memory session ID = discussion ID
+        persona_agents = self._create_persona_agents(
+            personas,
+            {},
+            enable_memory=enable_memory,
+            session_id=discussion_id,
+            memory_mode=memory_mode,
+            enable_dataset=enable_dataset,
+            enable_kb=enable_kb,
+            persona_models=persona_models,
+            principal=principal,
+        )
+        try:
+            facilitator = self._create_facilitator_agent(
+                rounds, additional_instructions, facilitator_model=facilitator_model
+            )
+        except Exception:
+            # If creating the facilitator fails, release the persona_agents already created here
+            self._cleanup_agents(persona_agents)
+            raise
+        return discussion_id, persona_agents, facilitator
 
     def run_agent_discussion_streaming(
         self,
+        principal: Principal,
         personas: List[Persona],
         topic: str,
-        rounds: int = 3,
+        rounds: int = discussion_validation.DEFAULT_ROUNDS,
         additional_instructions: str = "",
         enable_memory: bool = False,
         memory_mode: str = "full",
@@ -1246,102 +978,84 @@ class AgentDiscussionManager:
         persona_models: Optional[Dict[str, str]] = None,
         facilitator_model: Optional[str] = None,
     ) -> Generator[str, None, None]:
-        """agentモード議論のフルフロー（ストリーミング）。
-
-        1. 入力バリデーション（memory_mode含む）
-        2. ペルソナエージェント作成
-        3. ファシリテーターエージェント作成
-        4. 議論実行（メッセージイベントをSSE文字列としてyield）
-        5. インサイト生成
-        6. カテゴリー保存
-        7. DB保存
-        8. 完了イベントをyield
-
-        Args:
-            persona_models: persona_id -> model_id のマップ（省略時は既定モデル）
-            facilitator_model: facilitatorのmodel_id（省略時は既定モデル）
+        """Full flow of an agent mode discussion (streaming).
 
         Yields:
-            str: SSE data行（"data: {...}\\n\\n" 形式）
+            str: SSE data lines (``message_start`` / ``message_delta`` /
+            ``message_end``, finally ``complete`` or ``stopped``)
 
         Raises:
-            AgentDiscussionManagerError: バリデーション失敗、エージェント/DB例外
+            AccessDeniedError: No ``ai:execute``
+            AgentDiscussionManagerError: Validation failure, agent/DB exception
         """
-        self._validate_memory_mode(memory_mode)
-
-        temp_discussion = Discussion.create_new(
-            topic=topic, participants=[p.id for p in personas], mode="agent"
-        )
-        session_id = temp_discussion.id
-
-        persona_agents = self.create_persona_agents(
+        discussion_id, persona_agents, facilitator = self._prepare_run(
+            principal,
             personas,
-            {},
-            enable_memory=enable_memory,
-            session_id=session_id,
-            memory_mode=memory_mode,
-            enable_dataset=enable_dataset,
-            enable_kb=enable_kb,
-            persona_models=persona_models,
+            rounds,
+            additional_instructions,
+            enable_memory,
+            memory_mode,
+            enable_dataset,
+            enable_kb,
+            persona_models,
+            facilitator_model,
         )
-
-        try:
-            facilitator = self.create_facilitator_agent(
-                rounds, additional_instructions, facilitator_model=facilitator_model
-            )
-        except Exception:
-            # facilitator作成失敗時、start_agent_discussion_streamingのfinallyに
-            # 到達しないため、作成済みのpersona_agentsをここで解放する
-            self.cleanup_agents(persona_agents)
-            raise
-
-        discussion = None
-        message_count = 0
-
-        for event_type, data in self.start_agent_discussion_streaming(
-            personas=personas,
-            topic=topic,
-            persona_agents=persona_agents,
-            facilitator=facilitator,
-            enable_memory=enable_memory,
+        documents: Optional[List[DocumentRef]] = None
+        for kind, data in self._rounds(
+            principal,
+            personas,
+            topic,
+            persona_agents,
+            facilitator,
+            streaming=True,
             document_ids=document_ids,
-            persona_models=persona_models,
-            facilitator_model=facilitator_model,
         ):
-            if event_type == "message_start":
-                yield f"data: {json.dumps({'type': 'message_start', **data}, ensure_ascii=False)}\n\n"
-            elif event_type == "message_delta":
-                yield f"data: {json.dumps({'type': 'message_delta', **data}, ensure_ascii=False)}\n\n"
-            elif event_type == "message_end":
-                message_count += 1
-                msg_data = {
-                    "type": "message_end",
-                    "persona_id": data.persona_id,
-                    "persona_name": data.persona_name,
-                    "content": data.content,
-                    "message_type": data.message_type,
-                }
-                yield f"data: {json.dumps(msg_data, ensure_ascii=False)}\n\n"
-            elif event_type == "complete":
-                discussion = data
-
-        if discussion:
-            discussion = self._attach_insights(discussion, categories)
-            self.save_agent_discussion(discussion)
-
-            complete_data = {
-                "type": "complete",
-                "discussion_id": discussion.id,
-                "message_count": message_count,
-                "insight_count": len(discussion.insights) if discussion.insights else 0,
-            }
-            yield f"data: {json.dumps(complete_data, ensure_ascii=False)}\n\n"
+            if kind == "documents":
+                documents = data
+            elif kind in ("message_start", "message_delta"):
+                yield _sse({"type": kind, **data})
+            elif kind == "message_end":
+                yield _sse(
+                    {
+                        "type": "message_end",
+                        "persona_id": data.persona_id,
+                        "persona_name": data.persona_name,
+                        "content": data.content,
+                        "message_type": data.message_type,
+                    }
+                )
+            elif kind == "stopped":
+                yield _sse({"type": "stopped"})
+                return
+            elif kind == "complete":
+                discussion = self._save(
+                    principal,
+                    discussion_id,
+                    personas,
+                    topic,
+                    data,
+                    documents,
+                    categories,
+                    facilitator,
+                    enable_memory=enable_memory,
+                    persona_models=persona_models,
+                    facilitator_model=facilitator_model,
+                )
+                yield _sse(
+                    {
+                        "type": "complete",
+                        "discussion_id": discussion.id,
+                        "message_count": len(data),
+                        "insight_count": len(discussion.insights),
+                    }
+                )
 
     def run_agent_discussion_full(
         self,
+        principal: Principal,
         personas: List[Persona],
         topic: str,
-        rounds: int = 3,
+        rounds: int = discussion_validation.DEFAULT_ROUNDS,
         additional_instructions: str = "",
         enable_memory: bool = False,
         memory_mode: str = "full",
@@ -1352,63 +1066,105 @@ class AgentDiscussionManager:
         persona_models: Optional[Dict[str, str]] = None,
         facilitator_model: Optional[str] = None,
     ) -> Discussion:
-        """agentモード議論のフルフロー（非ストリーミング）。
-
-        Args:
-            persona_models: persona_id -> model_id のマップ（省略時は既定モデル）
-            facilitator_model: facilitatorのmodel_id（省略時は既定モデル）
-
-        Returns:
-            Discussion: インサイト付き保存済み議論オブジェクト
+        """Full flow of an agent mode discussion (non-streaming).
 
         Raises:
-            AgentDiscussionManagerError: バリデーション失敗、エージェント/DB例外
+            AccessDeniedError: No ``ai:execute``
+            CodedError: ``PERSONA_NOT_FOUND`` (a participant became unreadable during the run; not saved)
+            AgentDiscussionManagerError: Validation failure, agent/DB exception
         """
-        self._validate_memory_mode(memory_mode)
-
-        temp_discussion = Discussion.create_new(
-            topic=topic, participants=[p.id for p in personas], mode="agent"
-        )
-        session_id = temp_discussion.id
-
-        persona_agents = self.create_persona_agents(
+        discussion_id, persona_agents, facilitator = self._prepare_run(
+            principal,
             personas,
-            {},
-            enable_memory=enable_memory,
-            session_id=session_id,
-            memory_mode=memory_mode,
-            enable_dataset=enable_dataset,
-            enable_kb=enable_kb,
-            persona_models=persona_models,
+            rounds,
+            additional_instructions,
+            enable_memory,
+            memory_mode,
+            enable_dataset,
+            enable_kb,
+            persona_models,
+            facilitator_model,
         )
-
-        try:
-            facilitator = self.create_facilitator_agent(
-                rounds, additional_instructions, facilitator_model=facilitator_model
-            )
-        except Exception:
-            # facilitator作成失敗時、start_agent_discussionのfinallyに
-            # 到達しないため、作成済みのpersona_agentsをここで解放する
-            self.cleanup_agents(persona_agents)
-            raise
-
-        discussion = self.start_agent_discussion(
-            personas=personas,
-            topic=topic,
-            persona_agents=persona_agents,
-            facilitator=facilitator,
-            enable_memory=enable_memory,
+        documents: Optional[List[DocumentRef]] = None
+        messages: List[Message] = []
+        for kind, data in self._rounds(
+            principal,
+            personas,
+            topic,
+            persona_agents,
+            facilitator,
+            streaming=False,
             document_ids=document_ids,
+        ):
+            if kind == "documents":
+                documents = data
+            elif kind == "stopped":
+                raise ParticipantNotFoundError("a participant became unreadable")
+            elif kind == "complete":
+                messages = data
+        discussion_validation.validate_results(
+            messages,
+            personas,
+            error_cls=DiscussionFlowError,
+            require_min_content=False,
+            count_statements_only=True,
+        )
+        return self._save(
+            principal,
+            discussion_id,
+            personas,
+            topic,
+            messages,
+            documents,
+            categories,
+            facilitator,
+            enable_memory=enable_memory,
             persona_models=persona_models,
             facilitator_model=facilitator_model,
         )
 
-        discussion = self._attach_insights(discussion, categories)
-        self.save_agent_discussion(discussion)
-        return discussion
+    def _save(
+        self,
+        principal: Principal,
+        discussion_id: str,
+        personas: List[Persona],
+        topic: str,
+        messages: List[Message],
+        documents: Optional[List[DocumentRef]],
+        categories: Optional[List[InsightCategory]],
+        facilitator: FacilitatorAgent,
+        *,
+        enable_memory: bool,
+        persona_models: Optional[Dict[str, str]],
+        facilitator_model: Optional[str],
+    ) -> Discussion:
+        discussion = Discussion.create_new(
+            topic=topic.strip(),
+            participants=[p.id for p in personas],
+            mode="agent",
+            agent_config={
+                "rounds": facilitator.rounds,
+                "additional_instructions": facilitator.additional_instructions,
+                "enable_memory": enable_memory,
+                "persona_models": persona_models,
+                "facilitator_model": facilitator_model,
+            },
+            documents=documents,
+            participant_names={p.id: p.name for p in personas},
+            discussion_id=discussion_id,
+        )
+        discussion = self._attach_insights(discussion, messages, categories, personas)
+        discussion_validation.validate_for_save(
+            discussion,
+            error_cls=AgentDiscussionManagerError,
+            code=ErrorCode.DISCUSSION_OPERATION_FAILED,
+            require_mode="agent",
+            messages=messages,
+        )
+        return self._discussion_records.save_new(principal, discussion, messages)
 
     def _validate_memory_mode(self, memory_mode: str) -> None:
-        """memory_modeのバリデーション。"""
+        """Validate memory_mode."""
         valid_modes = ["full", "retrieve_only", "disabled"]
         if memory_mode not in valid_modes:
             raise AgentDiscussionManagerError(
@@ -1419,18 +1175,44 @@ class AgentDiscussionManager:
     def _attach_insights(
         self,
         discussion: Discussion,
+        messages: List[Message],
         categories: Optional[List[InsightCategory]],
+        personas: List[Persona],
     ) -> Discussion:
-        """インサイト生成・カテゴリー保存の共通処理。"""
+        """Common handling of insight generation and category saving (up to 100)."""
         from .shared.insight_utils import attach_insights_to_discussion
 
         return attach_insights_to_discussion(
             discussion=discussion,
+            messages=messages,
             categories=categories,
-            ai_service=self._get_ai_service(),
+            ai_service=self._ai_service or service_factory.get_ai_service(),
             logger=self.logger,
+            personas=personas,
         )
 
-    def _get_ai_service(self) -> Any:
-        """インサイト生成用にAIServiceを取得する。"""
-        return service_factory.get_ai_service()
+
+def _target_of(persona: Persona) -> AccessTarget:
+    """The persona's owner and shares, from its body read with the decision."""
+    return AccessTarget(
+        resource_type=ResourceType.PERSONA,
+        resource_id=persona.id,
+        owner_sub=persona.owner_sub,
+        shared_group_ids=persona.shared_group_ids,
+        display_name=persona.name,
+    )
+
+
+def _is_addressed_to(message: str, persona_name: str) -> bool:
+    """Whether the facilitator's message has a question for this persona.
+
+    The summary addresses people as "〇〇さんへ"; the full name (with or
+    without its space) or the family name of a spaced name counts.
+    """
+    if not persona_name:
+        return False
+    compact = "".join(message.split())
+    names = {"".join(persona_name.split())}
+    if len(persona_name.split()) > 1:
+        names.add(persona_name.split()[0])
+    return any(f"{name}さんへ" in compact for name in names)

@@ -12,6 +12,10 @@
 
     {% include "persona/partials/detail_body.html" %}
 </div>
+{#- The share dialog sits outside #persona-detail-container so it survives when the content is swapped after an edit is saved. #}
+{%- if manageable %}
+{% include "sharing/partials/share_dialog.html" %}
+{%- endif %}
 {% endblock %}
 
 {% block scripts %}

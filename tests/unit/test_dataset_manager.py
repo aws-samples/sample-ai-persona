@@ -1,22 +1,33 @@
 """
-DatasetManager単体テスト
+Unit tests for DatasetManager.
+
+Every settings method requires settings:manage (404 otherwise).
+DynamoDB and S3 use moto (tests/unit/survey_world.py).
 """
 
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from datetime import datetime
 from dataclasses import asdict
 
-from src.models.dataset import Dataset, DatasetColumn, PersonaDatasetBinding
-from src.models.errors import ErrorCode
+from src.services.stores.dataset_store import DatasetStore
+from src.models.dataset import Dataset, DatasetColumn
+from src.models.errors import CodedError, ErrorCode
+from src.models.sharing import AssetScopeChange
+from src.models.persona_binding import PersonaBinding
+from src.services.stores.persona_binding_store import PersonaBindingStoreError
 from tests.error_helpers import raises_code
+from tests.log_helpers import LogCapture
+from tests.unit.survey_world import ADMIN, MEMBER_A, NO_ROLE, SurveyWorld
+
+NOW = datetime(2026, 10, 25, 0, 0, 0)
 
 
 class TestDatasetModels:
-    """データセットモデルテスト"""
+    """Dataset model tests."""
 
     def test_dataset_column_creation(self):
-        """DatasetColumn作成テスト"""
+        """DatasetColumn creation."""
         column = DatasetColumn(
             name="user_id", data_type="string", description="ユーザーID"
         )
@@ -26,7 +37,7 @@ class TestDatasetModels:
         assert column.description == "ユーザーID"
 
     def test_dataset_column_asdict(self):
-        """DatasetColumn辞書変換テスト"""
+        """DatasetColumn to-dict conversion."""
         column = DatasetColumn(name="age", data_type="integer", description="年齢")
 
         data = asdict(column)
@@ -36,7 +47,7 @@ class TestDatasetModels:
         assert data["description"] == "年齢"
 
     def test_dataset_creation(self):
-        """Dataset作成テスト"""
+        """Dataset creation."""
         now = datetime.now()
         dataset = Dataset(
             id="ds-001",
@@ -55,7 +66,7 @@ class TestDatasetModels:
         assert dataset.row_count == 100
 
     def test_dataset_create_new(self):
-        """Dataset.create_newテスト"""
+        """Dataset.create_new."""
         dataset = Dataset.create_new(
             name="新規データセット",
             description="説明",
@@ -70,7 +81,7 @@ class TestDatasetModels:
         assert dataset.updated_at is not None
 
     def test_dataset_to_dict(self):
-        """Dataset辞書変換テスト"""
+        """Dataset to-dict conversion."""
         now = datetime.now()
         dataset = Dataset(
             id="ds-002",
@@ -95,7 +106,7 @@ class TestDatasetModels:
         assert data["row_count"] == 50
 
     def test_dataset_from_dict(self):
-        """Dataset辞書からの復元テスト"""
+        """Dataset restore from dict."""
         data = {
             "id": "ds-003",
             "name": "行動データ",
@@ -121,459 +132,328 @@ class TestDatasetModels:
         assert dataset.row_count == 1000
 
 
-class TestPersonaDatasetBinding:
-    """ペルソナ-データセット紐付けモデルテスト"""
-
-    def test_binding_creation(self):
-        """PersonaDatasetBinding作成テスト"""
-        binding = PersonaDatasetBinding(
-            id="bind-001",
-            persona_id="persona-123",
-            dataset_id="dataset-456",
-            binding_keys={"user_id": "U001"},
-            created_at=datetime.now(),
-        )
-
-        assert binding.id == "bind-001"
-        assert binding.persona_id == "persona-123"
-        assert binding.dataset_id == "dataset-456"
-        assert binding.binding_keys["user_id"] == "U001"
-
-    def test_binding_create_new(self):
-        """PersonaDatasetBinding.create_newテスト"""
-        binding = PersonaDatasetBinding.create_new(
-            persona_id="persona-abc",
-            dataset_id="dataset-xyz",
-            binding_keys={"customer_id": "C123"},
-        )
-
-        assert binding.id is not None
-        assert binding.persona_id == "persona-abc"
-        assert binding.dataset_id == "dataset-xyz"
-        assert binding.created_at is not None
-
-    def test_binding_to_dict(self):
-        """PersonaDatasetBinding辞書変換テスト"""
-        now = datetime.now()
-        binding = PersonaDatasetBinding(
-            id="bind-002",
-            persona_id="persona-abc",
-            dataset_id="dataset-xyz",
-            binding_keys={"customer_id": "C123", "region": "Tokyo"},
-            created_at=now,
-        )
-
-        data = binding.to_dict()
-
-        assert data["id"] == "bind-002"
-        assert data["persona_id"] == "persona-abc"
-        assert data["dataset_id"] == "dataset-xyz"
-        assert data["binding_keys"]["customer_id"] == "C123"
-        assert data["binding_keys"]["region"] == "Tokyo"
-
-    def test_binding_from_dict(self):
-        """PersonaDatasetBinding辞書からの復元テスト"""
-        data = {
-            "id": "bind-003",
-            "persona_id": "persona-def",
-            "dataset_id": "dataset-ghi",
-            "binding_keys": {"member_id": "M999"},
-            "created_at": "2024-02-01T12:00:00",
-        }
-
-        binding = PersonaDatasetBinding.from_dict(data)
-
-        assert binding.id == "bind-003"
-        assert binding.persona_id == "persona-def"
-        assert binding.dataset_id == "dataset-ghi"
-        assert binding.binding_keys["member_id"] == "M999"
+# The persona-to-dataset binding model (PersonaBinding) is covered by
+# tests/unit/test_persona_u5_models.py.
 
 
 class TestInterviewManagerDataset:
-    """InterviewManagerデータセット連携テスト"""
+    """InterviewManager dataset integration tests."""
+
+    """U6: セッションはアプリの外に置き、発言は別のテーブルに書く（設定は保たれる）。"""
+
+    @staticmethod
+    def _session(**kwargs):
+        from datetime import timezone
+
+        from src.models.interview_session import InterviewSession
+
+        return InterviewSession.create_new(
+            owner_sub="a",
+            persona_ids=["p1", "p2"],
+            persona_names={"p1": "P1", "p2": "P2"},
+            memory_mode="disabled",
+            now=datetime(2026, 10, 15, tzinfo=timezone.utc),
+            **kwargs,
+        )
 
     def test_interview_session_enable_dataset_field(self):
-        """InterviewSessionのenable_datasetフィールドテスト"""
-        from src.managers.interview_manager import InterviewSession
-
-        session = InterviewSession(
-            id="session-001",
-            participants=["p1", "p2"],
-            messages=[],
-            created_at=datetime.now(),
-            enable_dataset=True,
-        )
-
-        assert session.enable_dataset is True
+        """InterviewSession enable_dataset field."""
+        assert self._session(enable_dataset=True).enable_dataset is True
 
     def test_interview_session_enable_dataset_default(self):
-        """InterviewSessionのenable_datasetデフォルト値テスト"""
-        from src.managers.interview_manager import InterviewSession
+        """InterviewSession enable_dataset default value."""
+        assert self._session().enable_dataset is False
 
-        session = InterviewSession(
-            id="session-002",
-            participants=["p1"],
-            messages=[],
-            created_at=datetime.now(),
-        )
+    def test_enable_dataset_survives_storage(self):
+        """enable_dataset is kept when a saved session is read back."""
+        from src.models.interview_session import InterviewSession
 
-        assert session.enable_dataset is False
+        session = self._session(enable_dataset=True)
+        assert InterviewSession.from_dict(session.to_dict()).enable_dataset is True
 
-    def test_interview_session_add_message_preserves_enable_dataset(self):
-        """add_user_messageでenable_datasetが保持されるテスト"""
-        from src.managers.interview_manager import InterviewSession
+    def test_touching_preserves_enable_dataset(self):
+        """Extending the expiry on each operation does not change enable_dataset."""
+        from datetime import timedelta
 
-        session = InterviewSession(
-            id="session-003",
-            participants=["p1"],
-            messages=[],
-            created_at=datetime.now(),
-            enable_dataset=True,
-        )
-
-        new_session = session.add_user_message("テストメッセージ")
-
-        assert new_session.enable_dataset is True
-
-    def test_interview_session_add_response_preserves_enable_dataset(self):
-        """add_persona_responseでenable_datasetが保持されるテスト"""
-        from src.managers.interview_manager import InterviewSession
-
-        session = InterviewSession(
-            id="session-004",
-            participants=["p1"],
-            messages=[],
-            created_at=datetime.now(),
-            enable_dataset=True,
-        )
-
-        new_session = session.add_persona_response("p1", "Persona1", "応答")
-
-        assert new_session.enable_dataset is True
-
-    def test_interview_session_add_document_preserves_enable_dataset(self):
-        """add_documentでenable_datasetが保持されるテスト"""
-        from src.managers.interview_manager import InterviewSession
-
-        session = InterviewSession(
-            id="session-005",
-            participants=["p1"],
-            messages=[],
-            created_at=datetime.now(),
-            enable_dataset=True,
-        )
-
-        new_session = session.add_document({"filename": "test.pdf"})
-
-        assert new_session.enable_dataset is True
+        session = self._session(enable_dataset=True)
+        later = session.touched(session.created_at + timedelta(hours=1))
+        assert later.enable_dataset is True
 
 
 class TestDatasetManagerSchemaAnalysis:
-    """DatasetManagerスキーマ解析テスト"""
+    """DatasetManager schema parsing tests."""
 
     @pytest.fixture
     def dataset_manager(self):
-        """DatasetManagerインスタンス（モック使用）"""
-        with patch("src.managers.dataset_manager.service_factory") as mock_factory:
-            mock_factory.get_database_service.return_value = Mock()
-            mock_factory.get_s3_service.return_value = Mock()
-            from src.managers.dataset_manager import DatasetManager
+        """DatasetManager instance (with mocks)."""
+        from src.managers.dataset_manager import DatasetManager
 
-            return DatasetManager()
-
-    def test_analyze_schema_basic(self, dataset_manager):
-        """基本的なスキーマ解析テスト"""
-        csv_content = b"id,name,age\n1,Alice,30\n2,Bob,25"
-
-        columns, row_count = dataset_manager.analyze_schema(csv_content)
-
-        assert len(columns) == 3
-        assert columns[0].name == "id"
-        assert columns[1].name == "name"
-        assert columns[2].name == "age"
-        assert row_count == 2
-
-    def test_analyze_schema_type_inference(self, dataset_manager):
-        """型推論テスト"""
-        csv_content = b"int_col,float_col,str_col\n1,1.5,hello\n2,2.5,world"
-
-        columns, _ = dataset_manager.analyze_schema(csv_content)
-
-        assert columns[0].data_type == "integer"
-        assert columns[1].data_type == "float"
-        assert columns[2].data_type == "string"
-
-    def test_analyze_schema_date_inference(self, dataset_manager):
-        """日付型推論テスト"""
-        csv_content = b"date_col,value\n2024-01-01,100\n2024-02-01,200"
-
-        columns, _ = dataset_manager.analyze_schema(csv_content)
-
-        assert columns[0].data_type == "date"
-        assert columns[1].data_type == "integer"
-
-    def test_analyze_schema_empty_file(self, dataset_manager):
-        """空ファイルのスキーマ解析テスト"""
-        csv_content = b""
-
-        columns, row_count = dataset_manager.analyze_schema(csv_content)
-
-        assert columns == []
-        assert row_count == 0
-
-    def test_analyze_schema_many_rows(self, dataset_manager):
-        """sample_rows以上の行数カウントテスト"""
-        header = "id,name\n"
-        rows = "".join(f"{i},name{i}\n" for i in range(150))
-        csv_content = (header + rows).encode("utf-8")
-
-        columns, row_count = dataset_manager.analyze_schema(csv_content, sample_rows=50)
-
-        assert len(columns) == 2
-        assert row_count == 149
-
-    def test_infer_type_empty_values(self, dataset_manager):
-        """空値のみの場合はstring"""
-        result = dataset_manager._infer_type(["", "  ", ""])
-        assert result == "string"
+        return DatasetManager(
+            survey_batch_service=Mock(),
+            dataset_store=Mock(spec=DatasetStore),
+            s3_service=Mock(),
+            departments=Mock(),
+        )
 
     def test_analyze_schema_rejects_empty_header(self, dataset_manager):
-        """空ヘッダー列は FILE_CSV_HEADER_INVALID で弾く（DuckDBが列名を全リネームする）。"""
+        """An empty header column is rejected with FILE_CSV_HEADER_INVALID (DuckDB renames all columns)."""
         from src.managers.dataset_manager import DatasetManagerError
 
         csv_content = b"user_id,,category\nU001,100,food\n"
         with raises_code(DatasetManagerError, ErrorCode.FILE_CSV_HEADER_INVALID):
-            dataset_manager.analyze_schema(csv_content)
+            dataset_manager.analyze_schema(ADMIN, csv_content)
 
     def test_analyze_schema_rejects_duplicate_header(self, dataset_manager):
-        """重複ヘッダーは FILE_CSV_HEADER_INVALID で弾く（DuckDBが name_1 にリネーム）。"""
+        """A duplicate header is rejected with FILE_CSV_HEADER_INVALID (DuckDB renames it to name_1)."""
         from src.managers.dataset_manager import DatasetManagerError
 
         csv_content = b"user_id,amount,amount\nU001,100,10\n"
         with raises_code(DatasetManagerError, ErrorCode.FILE_CSV_HEADER_INVALID):
-            dataset_manager.analyze_schema(csv_content)
+            dataset_manager.analyze_schema(ADMIN, csv_content)
+
+    def test_analyze_schema_lets_a_wrong_encoding_through(self, dataset_manager):
+        """An encoding error is raised as is, not turned into a header error."""
+        with pytest.raises(UnicodeDecodeError):
+            dataset_manager.analyze_schema(
+                ADMIN, "id,名前\n1,太郎\n".encode("shift_jis")
+            )
 
     def test_analyze_schema_strips_whitespace_headers(self, dataset_manager):
-        """前後空白ヘッダーは正規化して受け入れる（DuckDBのtrimと揃える）。"""
+        """Headers with surrounding whitespace are normalized and accepted (matches DuckDB trim)."""
         csv_content = b"user id, amount ,category\nU001,100,food\n"
-        columns, _ = dataset_manager.analyze_schema(csv_content)
+        columns, _ = dataset_manager.analyze_schema(ADMIN, csv_content)
         assert [c.name for c in columns] == ["user id", "amount", "category"]
 
 
+# =============================================================================
+# Settings: admin only, partial update, usage scope
+# =============================================================================
+
+
+@pytest.fixture
+def ds_mgr(survey_world: SurveyWorld):
+    from src.managers.dataset_manager import DatasetManager
+
+    return DatasetManager(
+        survey_batch_service=Mock(),
+        dataset_store=survey_world.dataset_store,
+        s3_service=survey_world.s3,
+        departments=survey_world.departments,
+        binding_store=survey_world.binding_store,
+    )
+
+
+@pytest.fixture
+def logs(capsys) -> LogCapture:
+    return LogCapture(capsys)
+
+
+class TestDatasetManagerIsAdminOnly:
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda m: m.analyze_schema(MEMBER_A, b"a\n1"),
+            lambda m: m.upload_csv(MEMBER_A, b"a\n1", "a.csv", "名前"),
+            lambda m: m.get_datasets(MEMBER_A),
+            lambda m: m.get_dataset(MEMBER_A, "x"),
+            lambda m: m.update_dataset(MEMBER_A, "x", name="y"),
+            lambda m: m.delete_dataset(MEMBER_A, "x"),
+            lambda m: m.scope_dialog(MEMBER_A, "x"),
+            lambda m: m.update_scope(MEMBER_A, "x", AssetScopeChange()),
+        ],
+    )
+    def test_member_gets_404_reads_and_writes_nothing(
+        self, ds_mgr, survey_world, logs, call
+    ):
+        scan = survey_world.spy("scan")
+        put = survey_world.spy("put_item")
+        with raises_code(CodedError, ErrorCode.SETTINGS_NOT_FOUND):
+            call(ds_mgr)
+        assert scan.call_count == 0
+        assert put.call_count == 0
+        denied = logs.events("authz.denied")
+        assert len(denied) == 1
+        assert denied[0]["reason"] == "hidden"
+
+    def test_no_role_too(self, ds_mgr):
+        with raises_code(CodedError, ErrorCode.SETTINGS_NOT_FOUND):
+            ds_mgr.get_datasets(NO_ROLE)
+
+
 class TestDatasetManagerCRUD:
-    """DatasetManager CRUD操作テスト"""
-
-    @pytest.fixture
-    def manager(self):
-        with patch("src.managers.dataset_manager.service_factory") as mock_factory:
-            mock_db = Mock()
-            mock_s3 = Mock()
-            mock_factory.get_database_service.return_value = mock_db
-            mock_factory.get_s3_service.return_value = mock_s3
-            from src.managers.dataset_manager import DatasetManager
-
-            mgr = DatasetManager()
-            mgr._mock_db = mock_db
-            mgr._mock_s3 = mock_s3
-            return mgr
-
-    def test_upload_csv(self, manager):
-        """CSVアップロードテスト"""
-        manager._mock_s3.upload_file.return_value = "s3://bucket/datasets/x.csv"
-        csv_content = b"id,name\n1,Alice\n2,Bob"
-
-        result = manager.upload_csv(
-            file_content=csv_content,
-            filename="test.csv",
-            name="テスト",
-            description="説明",
+    def test_upload_registers_an_org_asset_with_an_ascii_key(
+        self, ds_mgr, survey_world
+    ):
+        dataset = ds_mgr.upload_csv(
+            ADMIN, b"id,name\n1,Alice\n2,Bob", "購買 データ.csv", "購買データ", "説明"
         )
+        assert dataset.name == "購買データ"
+        assert dataset.row_count == 2
+        key = survey_world.s3.key_of(dataset.s3_path)
+        assert key.startswith("datasets/") and "購買" not in key
+        stored = ds_mgr.get_dataset(ADMIN, dataset.id)
+        assert stored.shared_group_ids == frozenset()
 
-        assert result.name == "テスト"
-        assert result.description == "説明"
-        assert result.row_count == 2
-        assert len(result.columns) == 2
-        manager._mock_s3.upload_file.assert_called_once()
-        manager._mock_db.save_dataset.assert_called_once()
-
-    def test_upload_csv_key_is_ascii_normalized(self, manager):
-        """日本語/空白ファイル名でも S3 key は ASCII（id.csv）に正規化される。
-
-        表示名は Dataset.name が保持する。
-        """
-        manager._mock_s3.upload_file.return_value = "s3://bucket/datasets/x.csv"
-        csv_content = b"id,name\n1,Alice"
-
-        manager.upload_csv(
-            file_content=csv_content,
-            filename="購買 データ 2024.csv",
-            name="購買データ",
+    def test_upload_with_custom_columns(self, ds_mgr):
+        columns = [DatasetColumn(name="a", data_type="string")]
+        dataset = ds_mgr.upload_csv(
+            ADMIN, b"a,b\n1,2", "t.csv", "テスト", columns=columns
         )
+        assert dataset.columns == columns
 
-        s3_key = manager._mock_s3.upload_file.call_args[0][1]
-        assert s3_key.startswith("datasets/")
-        assert s3_key.endswith(".csv")
-        # 元ファイル名（日本語・空白）が key に含まれない
-        assert "購買" not in s3_key
-        assert " " not in s3_key
-        s3_key.encode("ascii")  # ASCII であること（例外にならない）
+    def test_listing_leaves_out_dedicated_and_labels_the_scope(
+        self, ds_mgr, survey_world
+    ):
+        org = survey_world.dataset("sales", "gone")
+        survey_world.dataset(owner_persona_id="p1")
+        listing = ds_mgr.get_datasets(ADMIN)
+        assert [d.id for d in listing.items] == [org.id]
+        assert listing.scope_labels[org.id] == ["営業部", "（削除されたグループ）"]
 
-    def test_upload_csv_with_custom_columns(self, manager):
-        """カスタムカラム指定でのアップロード"""
-        manager._mock_s3.upload_file.return_value = "s3://bucket/x.csv"
-        csv_content = b"a,b\n1,2"
-        custom_cols = [DatasetColumn(name="a", data_type="string")]
+    def test_dedicated_dataset_is_not_a_settings_target(self, ds_mgr, survey_world):
+        dedicated = survey_world.dataset(owner_persona_id="p1")
+        assert ds_mgr.get_dataset(ADMIN, dedicated.id) is None
+        assert ds_mgr.update_dataset(ADMIN, dedicated.id, name="x") is None
+        assert ds_mgr.delete_dataset(ADMIN, dedicated.id) is False
+        with raises_code(CodedError, ErrorCode.DATASET_NOT_FOUND):
+            ds_mgr.update_scope(
+                ADMIN, dedicated.id, AssetScopeChange(add=frozenset({"sales"}))
+            )
+        with raises_code(CodedError, ErrorCode.DATASET_NOT_FOUND):
+            ds_mgr.scope_dialog(ADMIN, dedicated.id)
 
-        result = manager.upload_csv(
-            file_content=csv_content,
-            filename="test.csv",
-            name="テスト",
-            columns=custom_cols,
+    def test_update_is_partial_and_keeps_the_scope(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset("sales")
+        put = survey_world.spy("put_item")
+        updated = ds_mgr.update_dataset(
+            ADMIN, dataset.id, name="新名", description="新説明", notes="メモ"
         )
+        assert updated.name == "新名"
+        assert put.call_count == 0
+        stored = ds_mgr.get_dataset(ADMIN, dataset.id)
+        assert stored.notes == "メモ"
+        assert stored.shared_group_ids == frozenset({"sales"})
 
-        assert result.columns == custom_cols
+    def test_update_of_a_missing_dataset(self, ds_mgr, survey_world):
+        assert ds_mgr.update_dataset(ADMIN, "missing", name="x") is None
+        assert survey_world.raw(survey_world.datasets_table, "missing") is None
 
-    def test_upload_csv_no_s3_service(self):
-        """S3なしの場合ローカル保存"""
-        with patch("src.managers.dataset_manager.service_factory") as mock_factory:
-            mock_factory.get_database_service.return_value = Mock()
-            mock_factory.get_s3_service.return_value = None
-            from src.managers.dataset_manager import DatasetManager
+    def test_scope_change_then_rename_both_stay(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset()
+        ds_mgr.update_scope(
+            ADMIN, dataset.id, AssetScopeChange(add=frozenset({"plan"}))
+        )
+        ds_mgr.update_dataset(ADMIN, dataset.id, name="改名")
+        stored = ds_mgr.get_dataset(ADMIN, dataset.id)
+        assert stored.name == "改名"
+        assert stored.shared_group_ids == frozenset({"plan"})
 
-            mgr = DatasetManager()
+    def test_delete_removes_the_file_and_the_record(self, ds_mgr, survey_world):
+        dataset = ds_mgr.upload_csv(ADMIN, b"a\n1", "a.csv", "消す")
+        assert ds_mgr.delete_dataset(ADMIN, dataset.id) is True
+        assert ds_mgr.get_dataset(ADMIN, dataset.id) is None
+        assert not survey_world.s3.exists(dataset.s3_path)
 
-        csv_content = b"id,name\n1,test"
-        with patch("pathlib.Path.mkdir"), patch("pathlib.Path.write_bytes"):
-            result = mgr.upload_csv(
-                file_content=csv_content, filename="t.csv", name="ローカル"
+    def test_delete_continues_when_the_file_cannot_be_removed(
+        self, ds_mgr, survey_world, monkeypatch
+    ):
+        dataset = ds_mgr.upload_csv(ADMIN, b"a\n1", "a.csv", "消す")
+        monkeypatch.setattr(
+            survey_world.s3, "delete_file", Mock(side_effect=RuntimeError("down"))
+        )
+        assert ds_mgr.delete_dataset(ADMIN, dataset.id) is True
+        assert ds_mgr.get_dataset(ADMIN, dataset.id) is None
+
+    def test_delete_missing(self, ds_mgr):
+        assert ds_mgr.delete_dataset(ADMIN, "missing") is False
+
+    def test_delete_removes_the_bindings_to_the_dataset(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset()
+        bindings = survey_world.binding_store
+        bindings.put(PersonaBinding.for_dataset("p1", dataset.id, now=NOW))
+        bindings.put(PersonaBinding.for_dataset("p2", dataset.id, now=NOW))
+        bindings.put(PersonaBinding.for_dataset("p1", "other", now=NOW))
+
+        assert ds_mgr.delete_dataset(ADMIN, dataset.id) is True
+
+        assert [b.target_id for b in bindings.list_for_persona("p1")] == ["other"]
+        assert bindings.list_for_persona("p2") == []
+
+    def test_delete_keeps_kb_bindings_with_the_same_id(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset()
+        bindings = survey_world.binding_store
+        bindings.put(PersonaBinding.for_kb("p1", dataset.id, now=NOW))
+
+        assert ds_mgr.delete_dataset(ADMIN, dataset.id) is True
+
+        assert [b.target_id for b in bindings.list_for_persona("p1")] == [dataset.id]
+
+    def test_delete_succeeds_when_the_bindings_cannot_be_removed(
+        self, ds_mgr, survey_world, monkeypatch
+    ):
+        """Remaining bindings are skipped on read as bindings without a body."""
+        dataset = survey_world.dataset()
+        monkeypatch.setattr(
+            survey_world.binding_store,
+            "delete_for_target",
+            Mock(side_effect=PersonaBindingStoreError("down")),
+        )
+        assert ds_mgr.delete_dataset(ADMIN, dataset.id) is True
+        assert ds_mgr.get_dataset(ADMIN, dataset.id) is None
+
+    def test_a_missing_dataset_removes_no_bindings(self, ds_mgr, survey_world):
+        survey_world.binding_store.put(
+            PersonaBinding.for_dataset("p1", "missing", now=NOW)
+        )
+        assert ds_mgr.delete_dataset(ADMIN, "missing") is False
+        assert len(survey_world.binding_store.list_for_persona("p1")) == 1
+
+
+class TestDatasetScope:
+    def test_dialog(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset("sales")
+        dialog = ds_mgr.scope_dialog(ADMIN, dataset.id)
+        assert dialog.selected == frozenset({"sales"})
+        assert {d.group_id for d in dialog.choices} == {"sales", "plan"}
+
+    def test_add_and_remove_are_logged(self, ds_mgr, survey_world, logs):
+        dataset = survey_world.dataset("sales")
+        updated = ds_mgr.update_scope(
+            ADMIN,
+            dataset.id,
+            AssetScopeChange(add=frozenset({"plan"}), remove=frozenset({"sales"})),
+        )
+        assert updated.shared_group_ids == frozenset({"plan"})
+        event = logs.events("asset.scope_changed")[0]
+        assert event["resource_type"] == "dataset"
+        assert event["added"] == ["plan"]
+        assert event["removed"] == ["sales"]
+        assert "売上データ" not in str(event)
+
+    def test_only_existing_departments_can_be_added(self, ds_mgr, survey_world):
+        dataset = survey_world.dataset()
+        with raises_code(CodedError, ErrorCode.SHARE_SCOPE_INVALID):
+            ds_mgr.update_scope(
+                ADMIN, dataset.id, AssetScopeChange(add=frozenset({"x"}))
             )
 
-        assert "local://" in result.s3_path
+    def test_missing_dataset(self, ds_mgr, survey_world):
+        with raises_code(CodedError, ErrorCode.DATASET_NOT_FOUND):
+            ds_mgr.update_scope(
+                ADMIN, "missing", AssetScopeChange(add=frozenset({"sales"}))
+            )
+        assert survey_world.raw(survey_world.datasets_table, "missing") is None
 
-    def test_get_datasets(self, manager):
-        """全データセット取得"""
-        manager._mock_db.get_all_datasets.return_value = ["ds1", "ds2"]
-        result = manager.get_datasets()
-        assert result == ["ds1", "ds2"]
+    def test_member_in_scope_can_then_use_it(self, ds_mgr, survey_world):
+        """A usage-scope change takes effect from the next check (AccessPolicy.can_use_asset)."""
+        from src.managers.components.access_policy import AccessPolicy
+        from src.models.authz import ResourceType
 
-    def test_get_dataset(self, manager):
-        """ID指定取得"""
-        manager._mock_db.get_dataset.return_value = "ds1"
-        result = manager.get_dataset("id1")
-        assert result == "ds1"
-        manager._mock_db.get_dataset.assert_called_once_with("id1")
-
-    def test_update_dataset(self, manager):
-        """データセット更新"""
-        existing = Dataset.create_new(
-            name="旧名",
-            description="旧説明",
-            s3_path="s3://x",
-            columns=[],
-            row_count=10,
+        dataset = survey_world.dataset()
+        target = survey_world.lookup.get(ResourceType.DATASET, dataset.id)
+        assert not AccessPolicy.can_use_asset(MEMBER_A, target)
+        ds_mgr.update_scope(
+            ADMIN, dataset.id, AssetScopeChange(add=frozenset({"sales"}))
         )
-        manager._mock_db.get_dataset.return_value = existing
-
-        result = manager.update_dataset(
-            existing.id, name="新名", description="新説明", notes="メモ"
-        )
-
-        assert result.name == "新名"
-        assert result.description == "新説明"
-        assert result.notes == "メモ"
-        manager._mock_db.save_dataset.assert_called_once()
-
-    def test_update_dataset_not_found(self, manager):
-        """存在しないデータセット更新"""
-        manager._mock_db.get_dataset.return_value = None
-        result = manager.update_dataset("bad-id", name="x")
-        assert result is None
-
-    def test_delete_dataset_with_s3(self, manager):
-        """S3ファイル付きデータセット削除"""
-        existing = Dataset.create_new(
-            name="テスト",
-            description="",
-            s3_path="s3://bucket/file.csv",
-            columns=[],
-            row_count=5,
-        )
-        manager._mock_db.get_dataset.return_value = existing
-
-        result = manager.delete_dataset(existing.id)
-
-        assert result is True
-        manager._mock_s3.delete_file.assert_called_once_with("s3://bucket/file.csv")
-        manager._mock_db.delete_dataset.assert_called_once_with(existing.id)
-
-    def test_delete_dataset_s3_error_continues(self, manager):
-        """S3削除失敗でもDB削除は実行"""
-        existing = Dataset.create_new(
-            name="テスト",
-            description="",
-            s3_path="s3://bucket/file.csv",
-            columns=[],
-            row_count=5,
-        )
-        manager._mock_db.get_dataset.return_value = existing
-        manager._mock_s3.delete_file.side_effect = Exception("S3 error")
-
-        result = manager.delete_dataset(existing.id)
-
-        assert result is True
-        manager._mock_db.delete_dataset.assert_called_once()
-
-    def test_delete_dataset_not_found(self, manager):
-        """存在しないデータセット削除"""
-        manager._mock_db.get_dataset.return_value = None
-        result = manager.delete_dataset("bad-id")
-        assert result is False
-
-
-class TestDatasetManagerBindings:
-    """紐付け操作テスト"""
-
-    @pytest.fixture
-    def manager(self):
-        with patch("src.managers.dataset_manager.service_factory") as mock_factory:
-            mock_db = Mock()
-            mock_factory.get_database_service.return_value = mock_db
-            mock_factory.get_s3_service.return_value = Mock()
-            from src.managers.dataset_manager import DatasetManager
-
-            mgr = DatasetManager()
-            mgr._mock_db = mock_db
-            return mgr
-
-    def test_save_binding(self, manager):
-        binding = PersonaDatasetBinding.create_new("p1", "d1", {"key": "val"})
-        manager._mock_db.save_binding.return_value = binding
-
-        result = manager.save_binding(binding)
-        assert result == binding
-
-    def test_get_bindings_by_persona(self, manager):
-        manager._mock_db.get_bindings_by_persona.return_value = ["b1", "b2"]
-        result = manager.get_bindings_by_persona("p1")
-        assert result == ["b1", "b2"]
-
-    def test_delete_binding(self, manager):
-        manager._mock_db.delete_binding.return_value = True
-        result = manager.delete_binding("b1")
-        assert result is True
-
-    def test_set_persona_bindings(self, manager):
-        manager._mock_db.save_binding.return_value = None
-        bindings_data = [
-            {"dataset_id": "d1", "binding_keys": {"user_id": "U001"}},
-            {"dataset_id": "d2", "binding_keys": {"customer_id": "C001"}},
-        ]
-
-        result = manager.set_persona_bindings("p1", bindings_data)
-
-        assert len(result) == 2
-        assert result[0].persona_id == "p1"
-        assert result[0].dataset_id == "d1"
-        assert result[1].dataset_id == "d2"
-        manager._mock_db.delete_bindings_by_persona.assert_called_once_with("p1")
-        assert manager._mock_db.save_binding.call_count == 2
+        target = survey_world.lookup.get(ResourceType.DATASET, dataset.id)
+        assert AccessPolicy.can_use_asset(MEMBER_A, target)

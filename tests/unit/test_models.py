@@ -63,7 +63,7 @@ class TestPersona:
         assert restored_persona.created_at == persona.created_at
 
     def test_create_new_with_demographics(self):
-        """gender/country/city/tags を指定して生成できる"""
+        """Can be created with gender/country/city/tags."""
         persona = Persona.create_new(
             **self.sample_persona_data,
             gender="male",
@@ -77,7 +77,7 @@ class TestPersona:
         assert persona.tags == ["VIP", "リピーター"]
 
     def test_create_new_demographics_defaults(self):
-        """新フィールド未指定時はNone/空リストになる"""
+        """New fields default to None / empty list when omitted."""
         persona = Persona.create_new(**self.sample_persona_data)
         assert persona.gender is None
         assert persona.country is None
@@ -85,17 +85,17 @@ class TestPersona:
         assert persona.tags == []
 
     def test_update_demographics(self):
-        """update で新フィールドを更新でき、未指定フィールドは保持される"""
+        """update can change the new fields and keeps those not given."""
         persona = Persona.create_new(
             **self.sample_persona_data, gender="female", country="US"
         )
         updated = persona.update(country="JP", tags=["新規"])
-        assert updated.gender == "female"  # 保持
-        assert updated.country == "JP"  # 更新
+        assert updated.gender == "female"  # kept
+        assert updated.country == "JP"  # updated
         assert updated.tags == ["新規"]
 
     def test_update_none_keeps_demographics(self):
-        """update に None を渡すと既存のdemographic値を保持する"""
+        """Passing None to update keeps the existing demographic values."""
         persona = Persona.create_new(
             **self.sample_persona_data, gender="male", country="JP", city="東京都"
         )
@@ -105,7 +105,7 @@ class TestPersona:
         assert updated.city == "東京都"
 
     def test_update_empty_string_clears_demographics(self):
-        """update に空文字を渡すと gender/country/city をクリアできる"""
+        """Passing an empty string to update clears gender/country/city."""
         persona = Persona.create_new(
             **self.sample_persona_data, gender="male", country="JP", city="東京都"
         )
@@ -115,13 +115,13 @@ class TestPersona:
         assert updated.city is None
 
     def test_update_clears_tags_with_empty_list(self):
-        """update に空リストを渡すと tags をクリアできる"""
+        """Passing an empty list to update clears tags."""
         persona = Persona.create_new(**self.sample_persona_data, tags=["旧タグ"])
         updated = persona.update(tags=[])
         assert updated.tags == []
 
     def test_to_dict_omits_empty_demographics(self):
-        """None/空のデモグラフィックフィールドはto_dictで省略される"""
+        """None/empty demographic fields are omitted from to_dict."""
         persona = Persona.create_new(**self.sample_persona_data)
         data = persona.to_dict()
         assert "gender" not in data
@@ -130,7 +130,7 @@ class TestPersona:
         assert "tags" not in data
 
     def test_to_dict_includes_set_demographics(self):
-        """値を持つデモグラフィックフィールドはto_dictに含まれる"""
+        """Demographic fields with values are included in to_dict."""
         persona = Persona.create_new(
             **self.sample_persona_data,
             gender="other",
@@ -145,7 +145,7 @@ class TestPersona:
         assert data["tags"] == ["t1"]
 
     def test_from_dict_backward_compatibility(self):
-        """新フィールドを持たない既存データから復元できる（後方互換）"""
+        """Can be restored from existing data without the new fields (backward compatible)."""
         legacy = {
             "id": "legacy-id",
             "name": "旧ペルソナ",
@@ -165,7 +165,7 @@ class TestPersona:
         assert persona.tags == []
 
     def test_demographics_roundtrip(self):
-        """デモグラフィックフィールドの to_dict→from_dict 往復"""
+        """Demographic fields round-trip through to_dict and from_dict."""
         persona = Persona.create_new(
             **self.sample_persona_data,
             gender="male",
@@ -181,10 +181,10 @@ class TestPersona:
 
 
 class TestDemographicsSanitize:
-    """gender のサニタイズ関数のテスト（AI生成値の正規化）。
+    """Tests for the gender sanitize function (normalizing AI-generated values).
 
-    country のサニタイズ・検証は pycountry ベースの country_service に移管したため
-    tests/integration/test_country_service.py を参照。
+    Country sanitizing and validation moved to the pycountry-based country_service;
+    see tests/integration/test_country_service.py.
     """
 
     def test_sanitize_gender_valid(self):
@@ -195,7 +195,7 @@ class TestDemographicsSanitize:
         assert sanitize_gender("other") == "other"
 
     def test_sanitize_gender_invalid_returns_none(self):
-        """規格外の性別値は None に正規化される（例外を投げない）"""
+        """An out-of-range gender value is normalized to None (no exception)."""
         from src.models.demographics import sanitize_gender
 
         assert sanitize_gender("M") is None
@@ -259,6 +259,52 @@ class TestMessage:
         )
         assert default_message.message_type == "statement"
         assert default_message.round_number is None
+
+
+class TestSplitObservationHypothesis:
+    """The "観察: …／仮説: …" description is split for display."""
+
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "観察: 価格を気にする／仮説: 分割払いが効く",
+            "観察：価格を気にする / 仮説：分割払いが効く",
+            "観察: 価格を気にする\n仮説: 分割払いが効く",
+            "  観察: 価格を気にする。／仮説: 分割払いが効く  ",
+        ],
+    )
+    def test_split(self, description):
+        from src.models.insight import split_observation_hypothesis
+
+        observation, hypothesis = split_observation_hypothesis(description)
+        assert observation.startswith("価格を気にする")
+        assert hypothesis == "分割払いが効く"
+
+    @pytest.mark.parametrize(
+        "description", ["観察: 全員が価格を気にする", "  観察：全員が価格を気にする  "]
+    )
+    def test_observation_alone(self, description):
+        """A finding stated outright has no hypothesis."""
+        from src.models.insight import split_observation_hypothesis
+
+        assert split_observation_hypothesis(description) == (
+            "全員が価格を気にする",
+            None,
+        )
+
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "UIの改善が必要",
+            "観察: ",
+            "仮説: 分割払いが効く",
+            "観察: ／仮説: 分割払いが効く",
+        ],
+    )
+    def test_other_text_is_not_split(self, description):
+        from src.models.insight import split_observation_hypothesis
+
+        assert split_observation_hypothesis(description) is None
 
 
 class TestInsight:
@@ -327,7 +373,7 @@ class TestDiscussion:
         assert discussion.id is not None
         assert discussion.topic == "商品改善について"
         assert discussion.participants == ["persona1", "persona2"]
-        assert len(discussion.messages) == 0
+        assert discussion.message_count == 0
         assert len(discussion.insights) == 0
         assert isinstance(discussion.created_at, datetime)
         assert discussion.mode == "classic"
@@ -348,23 +394,11 @@ class TestDiscussion:
         assert discussion.agent_config["rounds"] == 3
         assert discussion.agent_config["additional_instructions"] == "Be concise"
 
-    def test_add_message_to_discussion(self):
+    def test_with_insights_returns_a_new_discussion(self):
         discussion = Discussion.create_new(
             topic="テスト議論", participants=["persona1"]
         )
-        updated_discussion = discussion.add_message(self.sample_message)
-
-        assert len(updated_discussion.messages) == 1
-        assert updated_discussion.messages[0].content == "テストメッセージ"
-        assert len(discussion.messages) == 0
-        assert updated_discussion.mode == discussion.mode
-        assert updated_discussion.agent_config == discussion.agent_config
-
-    def test_add_insight_to_discussion(self):
-        discussion = Discussion.create_new(
-            topic="テスト議論", participants=["persona1"]
-        )
-        updated_discussion = discussion.add_insight(self.sample_insight)
+        updated_discussion = discussion.with_insights([self.sample_insight])
 
         assert len(updated_discussion.insights) == 1
         assert updated_discussion.insights[0].category == "テスト"
@@ -376,22 +410,20 @@ class TestDiscussion:
         discussion = Discussion.create_new(
             topic="シリアライゼーションテスト", participants=["persona1"]
         )
-        discussion = discussion.add_message(self.sample_message)
-        discussion = discussion.add_insight(self.sample_insight)
+        discussion = discussion.with_insights([self.sample_insight])
 
         discussion_dict = discussion.to_dict()
         assert isinstance(discussion_dict, dict)
         assert discussion_dict["topic"] == "シリアライゼーションテスト"
         assert isinstance(discussion_dict["created_at"], str)
-        assert isinstance(discussion_dict["messages"], list)
+        assert "messages" not in discussion_dict
         assert isinstance(discussion_dict["insights"], list)
         assert discussion_dict["mode"] == "classic"
-        assert discussion_dict["agent_config"] is None
+        assert "agent_config" not in discussion_dict
 
         restored_discussion = Discussion.from_dict(discussion_dict)
         assert restored_discussion.id == discussion.id
         assert restored_discussion.topic == discussion.topic
-        assert len(restored_discussion.messages) == 1
         assert len(restored_discussion.insights) == 1
         assert restored_discussion.created_at == discussion.created_at
         assert restored_discussion.mode == "classic"
@@ -405,7 +437,6 @@ class TestDiscussion:
             mode="agent",
             agent_config=agent_config,
         )
-        discussion = discussion.add_message(self.sample_message)
 
         discussion_dict = discussion.to_dict()
         assert discussion_dict["mode"] == "agent"
@@ -439,15 +470,16 @@ class TestMessageInterviewExtensions:
     """Test cases for Message model interview extensions."""
 
     def test_discussion_with_documents(self):
+        from src.models.discussion import DocumentRef
+
         documents = [
-            {
-                "id": "doc1",
-                "filename": "test.png",
-                "file_path": "discussion_documents/uuid_test.png",
-                "file_size": 1024,
-                "mime_type": "image/png",
-                "uploaded_at": "2026-01-26T20:00:00",
-            }
+            DocumentRef(
+                id="doc1",
+                filename="test.png",
+                mime_type="image/png",
+                file_size=1024,
+                uploaded_at="2026-01-26T20:00:00",
+            )
         ]
         discussion = Discussion.create_new(
             topic="ドキュメント付き議論",
@@ -456,7 +488,7 @@ class TestMessageInterviewExtensions:
         )
         assert discussion.documents is not None
         assert len(discussion.documents) == 1
-        assert discussion.documents[0]["filename"] == "test.png"
+        assert discussion.documents[0].filename == "test.png"
 
     def test_discussion_without_documents(self):
         discussion = Discussion.create_new(
@@ -465,14 +497,16 @@ class TestMessageInterviewExtensions:
         assert discussion.documents is None
 
     def test_discussion_documents_serialization(self):
-        documents = [{"id": "doc1", "filename": "test.pdf"}]
+        from src.models.discussion import DocumentRef
+
+        documents = [DocumentRef("doc1", "test.pdf", "application/pdf", 1, "2026")]
         discussion = Discussion.create_new(
             topic="テスト", participants=["persona1"], documents=documents
         )
 
         discussion_dict = discussion.to_dict()
         assert "documents" in discussion_dict
-        assert discussion_dict["documents"] == documents
+        assert discussion_dict["documents"] == [d.to_dict() for d in documents]
 
         restored = Discussion.from_dict(discussion_dict)
         assert restored.documents == documents
@@ -490,26 +524,14 @@ class TestMessageInterviewExtensions:
         discussion = Discussion.from_dict(old_data)
         assert discussion.documents is None
 
-    def test_discussion_with_reports(self):
-        from src.models.discussion_report import DiscussionReport
-
-        report = DiscussionReport.create_new(
-            template_type="summary",
-            content="# サマリ",
-        )
+    def test_discussion_keeps_only_the_report_count(self):
+        """The report lives in DiscussionReports and the body keeps only the count."""
         discussion = Discussion.create_new(
             topic="レポートテスト", participants=["persona1"]
         )
-        discussion.reports = [report]
-
         data = discussion.to_dict()
-        assert len(data["reports"]) == 1
-        assert data["reports"][0]["template_type"] == "summary"
-
-        restored = Discussion.from_dict(data)
-        assert len(restored.reports) == 1
-        assert restored.reports[0].id == report.id
-        assert restored.reports[0].content == "# サマリ"
+        assert "reports" not in data
+        assert data["report_count"] == 0
 
     def test_discussion_backward_compatibility_no_reports(self):
         old_data = {
@@ -522,10 +544,97 @@ class TestMessageInterviewExtensions:
             "mode": "classic",
         }
         discussion = Discussion.from_dict(old_data)
-        assert discussion.reports == []
+        assert discussion.report_count == 0
+        assert discussion.is_legacy
 
-    def test_discussion_default_reports_empty(self):
+    def test_discussion_default_report_count_is_zero(self):
         discussion = Discussion.create_new(
             topic="デフォルトテスト", participants=["persona1"]
         )
-        assert discussion.reports == []
+        assert discussion.report_count == 0
+
+
+class TestDatasetScope:
+    """Scope of use of a dataset (shared_group_ids)."""
+
+    def _dataset(self):
+        from src.models.dataset import Dataset, DatasetColumn
+
+        return Dataset.create_new(
+            name="売上",
+            description="",
+            s3_path="s3://b/datasets/x.csv",
+            columns=[DatasetColumn(name="a", data_type="string")],
+        )
+
+    def test_new_dataset_is_admin_only(self):
+        dataset = self._dataset()
+        assert dataset.shared_group_ids == frozenset()
+        assert "shared_group_ids" not in dataset.to_dict()
+
+    def test_scope_roundtrip(self):
+        from src.models.dataset import Dataset
+
+        data = {**self._dataset().to_dict(), "shared_group_ids": {"sales"}}
+        dataset = Dataset.from_dict(data)
+        assert dataset.shared_group_ids == frozenset({"sales"})
+        assert dataset.to_dict()["shared_group_ids"] == ["sales"]
+
+    def test_is_org_asset(self):
+        dataset = self._dataset()
+        assert dataset.is_org_asset
+        from dataclasses import replace
+
+        assert not replace(dataset, owner_persona_id="p1").is_org_asset
+
+
+class TestNemotronDatasetStatus:
+    """The Nemotron state the persona data screen shows."""
+
+    def test_download_is_allowed_only_from_hugging_face(self):
+        from src.models.nemotron_dataset import NemotronDatasetStatus, NemotronSource
+
+        public = NemotronDatasetStatus.missing(NemotronSource.HUGGINGFACE, "k.parquet")
+        closed = NemotronDatasetStatus.missing(NemotronSource.S3, "k.parquet")
+        assert public.download_allowed is True
+        assert closed.download_allowed is False
+
+    def test_missing_file_has_no_size(self):
+        from src.models.nemotron_dataset import NemotronDatasetStatus, NemotronSource
+
+        status = NemotronDatasetStatus.missing(NemotronSource.S3, "k.parquet")
+        assert status.available is False
+        assert status.size_mb == 0
+        assert status.dataset_key == "k.parquet"
+
+    def test_placed_file_reports_its_size_in_mb(self):
+        from src.models.nemotron_dataset import NemotronDatasetStatus, NemotronSource
+
+        status = NemotronDatasetStatus.placed(
+            NemotronSource.S3, "k.parquet", size_bytes=3 * 1024 * 1024 + 60_000
+        )
+        assert status.available is True
+        assert status.size_mb == 3.1
+
+    def test_to_dict_carries_every_field(self):
+        from src.models.nemotron_dataset import NemotronDatasetStatus, NemotronSource
+
+        data = NemotronDatasetStatus.missing(NemotronSource.S3, "k.parquet").to_dict()
+        assert data == {
+            "source": "s3",
+            "dataset_key": "k.parquet",
+            "available": False,
+            "size_mb": 0,
+            "download_allowed": False,
+        }
+
+
+class TestClosedFeatureErrorCodes:
+    """The kinds of the three new codes."""
+
+    def test_refusals_are_forbidden_and_the_missing_file_is_config(self):
+        from src.models.errors import ErrorCode, ErrorKind
+
+        assert ErrorCode.NEMOTRON_DOWNLOAD_NOT_ALLOWED.kind is ErrorKind.FORBIDDEN
+        assert ErrorCode.DATA_AGENT_NOT_ALLOWED.kind is ErrorKind.FORBIDDEN
+        assert ErrorCode.NEMOTRON_DATASET_NOT_PLACED.kind is ErrorKind.CONFIG

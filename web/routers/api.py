@@ -1,22 +1,32 @@
 """
-REST API ルーター（JSON応答用）
+REST API router (JSON responses)
 
-ペルソナ、議論、インタビュー、インサイト生成のREST APIを提供する。
-AgentCore Gateway 経由で外部AIエージェントからも利用可能。
+Provides REST APIs for personas, discussions, interviews and insight generation.
+Also usable by external AI agents through AgentCore Gateway.
 """
 
 import logging
+from dataclasses import replace
 from typing import Annotated, Any, Literal, Optional, List
 
-from fastapi import APIRouter, HTTPException
+import anyio
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from src.managers.persona_manager import PersonaManager
 from src.managers.discussion_manager import DiscussionManager
 from src.managers.agent_discussion_manager import AgentDiscussionManager
+from src.managers.components.discussion_validation import (
+    DEFAULT_ROUNDS,
+    MAX_ROUNDS,
+    MIN_ROUNDS,
+)
 from src.managers.interview_manager import InterviewManager
 from src.managers.job_manager import JobManager
-from src.models.errors import ErrorCode
+from src.managers.persona_generation_manager import PersonaGenerationManager
+from src.models.authz import Principal
+from src.models.persona_candidate import CandidateSaveResult
+from src.models.errors import CodedError
 from src.models.insight_category import InsightCategory
 from web.error_messages import user_message_for, user_message_for_code
 
@@ -24,16 +34,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# シングルトンマネージャーインスタンス（モジュールレベルで共有）
+# Singleton manager instances (shared at module level)
 _persona_manager: PersonaManager | None = None
 _discussion_manager: DiscussionManager | None = None
 _agent_discussion_manager: AgentDiscussionManager | None = None
 _interview_manager: InterviewManager | None = None
 _job_manager: JobManager | None = None
+_persona_generation_manager: PersonaGenerationManager | None = None
 
 
 def get_persona_manager() -> PersonaManager:
-    """PersonaManagerのシングルトンインスタンスを取得"""
+    """Get the PersonaManager singleton instance."""
     global _persona_manager
     if _persona_manager is None:
         _persona_manager = PersonaManager()
@@ -41,7 +52,7 @@ def get_persona_manager() -> PersonaManager:
 
 
 def get_discussion_manager() -> DiscussionManager:
-    """DiscussionManagerのシングルトンインスタンスを取得"""
+    """Get the DiscussionManager singleton instance."""
     global _discussion_manager
     if _discussion_manager is None:
         _discussion_manager = DiscussionManager()
@@ -69,6 +80,19 @@ def get_job_manager() -> JobManager:
     return _job_manager
 
 
+def get_persona_generation_manager() -> PersonaGenerationManager:
+    global _persona_generation_manager
+    if _persona_generation_manager is None:
+        _persona_generation_manager = PersonaGenerationManager()
+    return _persona_generation_manager
+
+
+def _principal(request: Request) -> Principal:
+    """The signed-in user that ``AuthMiddleware`` put on the request."""
+    principal: Principal = request.state.principal
+    return principal
+
+
 # ---------------------------------------------------------------------------
 # Response / Request models
 # ---------------------------------------------------------------------------
@@ -87,13 +111,6 @@ class PersonaResponse(BaseModel):
     country: Optional[str] = None
     city: Optional[str] = None
     tags: List[str] = []
-
-
-class DiscussionResponse(BaseModel):
-    id: str
-    topic: str
-    mode: str
-    created_at: str
 
 
 class InsightResponse(BaseModel):
@@ -126,13 +143,18 @@ class JobResponse(BaseModel):
     status: str
     result: Any = None
     error: Optional[str] = None
+    #: The stable code of a failed job (never its text)
+    error_code: Optional[str] = None
+    #: Persona generation only (additive): candidates not saved
+    failed_count: Optional[int] = None
+    failed_names: Optional[List[str]] = None
 
 
 # --- MCP Request models ---
 
 
 class GeneratePersonasRequest(BaseModel):
-    """ペルソナ生成リクエスト"""
+    """Persona generation request."""
 
     data_type: str = Field(
         description="データ種別: interview, market_report, review, purchase, other",
@@ -154,14 +176,14 @@ class GeneratePersonasRequest(BaseModel):
 
 
 class CategoryInput(BaseModel):
-    """インサイトカテゴリ入力"""
+    """Insight category input."""
 
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(min_length=1, max_length=500)
 
 
 class RunDiscussionRequest(BaseModel):
-    """議論実行リクエスト"""
+    """Discussion run request."""
 
     persona_ids: List[str] = Field(
         min_length=2, description="参加ペルソナIDリスト（2名以上）"
@@ -172,7 +194,10 @@ class RunDiscussionRequest(BaseModel):
         description="議論モード: classic または agent",
     )
     rounds: int = Field(
-        default=3, ge=1, le=10, description="議論ラウンド数（agentモードのみ、1-10）"
+        default=DEFAULT_ROUNDS,
+        ge=MIN_ROUNDS,
+        le=MAX_ROUNDS,
+        description=f"議論ラウンド数（agentモードのみ、{MIN_ROUNDS}-{MAX_ROUNDS}）",
     )
     categories: Optional[List[CategoryInput]] = Field(
         default=None,
@@ -182,7 +207,7 @@ class RunDiscussionRequest(BaseModel):
 
 
 class GenerateInsightsRequest(BaseModel):
-    """インサイト生成リクエスト"""
+    """Insight generation request."""
 
     categories: Optional[List[CategoryInput]] = Field(
         default=None,
@@ -192,7 +217,7 @@ class GenerateInsightsRequest(BaseModel):
 
 
 class RunInterviewRequest(BaseModel):
-    """インタビュー実行リクエスト"""
+    """Interview run request."""
 
     persona_ids: List[str] = Field(
         min_length=1, max_length=5, description="参加ペルソナIDリスト（1-5名）"
@@ -201,20 +226,13 @@ class RunInterviewRequest(BaseModel):
 
 
 @router.get("/personas", response_model=List[PersonaResponse])
-async def list_personas(search: Optional[str] = None) -> Any:
-    """ペルソナ一覧取得API"""
+async def list_personas(request: Request, search: Optional[str] = None) -> Any:
+    """Persona list API (only the caller's own and shared ones)."""
     try:
         persona_manager = get_persona_manager()
-        personas = persona_manager.get_all_personas_full()
-
-        if search:
-            search_lower = search.lower()
-            personas = [
-                p
-                for p in personas
-                if search_lower in p.name.lower()
-                or search_lower in p.occupation.lower()
-            ]
+        personas = await anyio.to_thread.run_sync(
+            persona_manager.list_accessible_personas, _principal(request), search
+        )
 
         return [
             PersonaResponse(
@@ -233,6 +251,9 @@ async def list_personas(search: Optional[str] = None) -> Any:
             )
             for p in personas
         ]
+    except CodedError:
+        # Lookup failures (503 lookup_unavailable) and the like are left to the shared exception handler
+        raise
     except Exception as e:
         logger.error(f"Failed to fetch persona list: {e}")
         raise HTTPException(
@@ -242,17 +263,14 @@ async def list_personas(search: Optional[str] = None) -> Any:
 
 
 @router.get("/personas/{persona_id}", response_model=PersonaResponse)
-async def get_persona(persona_id: str) -> Any:
-    """ペルソナ詳細取得API"""
+async def get_persona(request: Request, persona_id: str) -> Any:
+    """Persona detail API (readable users only; 404 if unreadable)."""
     try:
         persona_manager = get_persona_manager()
-        persona = persona_manager.get_persona(persona_id)
-
-        if not persona:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
-            )
+        detail = await anyio.to_thread.run_sync(
+            persona_manager.get_persona_detail, _principal(request), persona_id
+        )
+        persona = detail.persona
 
         return PersonaResponse(
             id=persona.id,
@@ -268,7 +286,8 @@ async def get_persona(persona_id: str) -> Any:
             city=persona.city,
             tags=persona.tags,
         )
-    except HTTPException:
+    except (HTTPException, CodedError):
+        # Unreadable/nonexistent (the same 404) and 503 are turned into JSON by the shared exception handler
         raise
     except Exception as e:
         logger.error(f"Failed to fetch persona: {e}")
@@ -279,11 +298,12 @@ async def get_persona(persona_id: str) -> Any:
 
 
 @router.get("/discussions")
-async def list_discussions() -> Any:
-    """議論一覧取得API"""
+async def list_discussions(request: Request) -> Any:
+    """Discussion list API (the caller's own and shared ones; admin sees all)."""
     try:
-        discussion_manager = get_discussion_manager()
-        discussions, _ = discussion_manager.get_discussion_history(search_all=True)
+        discussions = await anyio.to_thread.run_sync(
+            get_discussion_manager().list_accessible_discussions, _principal(request)
+        )
 
         return [
             {
@@ -294,8 +314,11 @@ async def list_discussions() -> Any:
             }
             for d in discussions
         ]
+    except CodedError:
+        # Lookup failures (503) and the like are left to the shared exception handler
+        raise
     except Exception as e:
-        logger.error(f"Failed to fetch discussion list: {e}")
+        logger.error(f"Failed to fetch discussion list: {type(e).__name__}")
         raise HTTPException(
             status_code=500,
             detail=user_message_for(e, default="議論一覧の取得に失敗しました"),
@@ -304,7 +327,7 @@ async def list_discussions() -> Any:
 
 @router.get("/health")
 async def health() -> Any:
-    """ヘルスチェックAPI"""
+    """Health check API."""
     return {"status": "ok"}
 
 
@@ -326,18 +349,15 @@ def _persona_to_response(p: Any) -> PersonaResponse:
     )
 
 
-def _resolve_personas(persona_ids: List[str]) -> list:
-    """persona_ids からペルソナオブジェクトを取得。見つからなければ HTTPException"""
-    pm = get_persona_manager()
-    personas = []
-    for pid in persona_ids:
-        p = pm.get_persona(pid)
-        if not p:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.PERSONA_NOT_FOUND),
-            )
-        personas.append(p)
+async def _resolve_personas(principal: Principal, persona_ids: List[str]) -> list:
+    """Check the participants, then read.
+
+    403 without ``ai:execute``, 404 if even one cannot be read (in that order; the shared
+    exception handler turns it into ``{detail, error_code}``).
+    """
+    personas: list = await anyio.to_thread.run_sync(
+        get_persona_manager().get_personas_for_use, principal, persona_ids
+    )
     return personas
 
 
@@ -345,27 +365,47 @@ def _resolve_personas(persona_ids: List[str]) -> list:
 
 
 def _run_generate_personas(
+    principal: Principal,
     file_contents: list[tuple[bytes, str]],
     data_type: str,
     persona_count: int,
     data_description: str | None,
     custom_prompt: str | None,
-) -> list[dict]:
-    """バックグラウンドスレッドで実行されるペルソナ生成処理"""
-    from src.managers.persona_generation_manager import PersonaGenerationManager
+) -> dict[str, Any]:
+    """Persona generation run in a background thread.
 
-    gen_manager = PersonaGenerationManager()
-    personas, _logs = gen_manager.generate_and_cache(
+    Like the screen, it just calls generate -> hold -> save -> clean up (always called) in that order.
+    The ID returned is the saved persona's ID (not the candidate's ID).
+
+    The result stored on the job is ``{"personas", "failed_count", "failed_names"}``.
+    ``GET /api/jobs/{job_id}`` still returns ``result`` as a persona array and adds the count and
+    names of the ones that could not be saved (the caller's own candidates) as fields (compatible).
+    """
+    gen_manager = get_persona_generation_manager()
+    generated = gen_manager.generate(
+        principal,
         file_contents=file_contents,
         data_type=data_type,
         persona_count=persona_count,
         data_description=data_description,
         custom_prompt=custom_prompt,
     )
-    pm = get_persona_manager()
-    for p in personas:
-        pm.save_persona(p)
-    return [_persona_to_response(p).model_dump() for p in personas]
+    claim = gen_manager.claim_candidates(principal, [p.id for p in generated.personas])
+    result: CandidateSaveResult | None = None
+    try:
+        result = get_persona_manager().save_generated_personas(principal, claim)
+    finally:
+        gen_manager.finish_candidates(claim, result)
+    saved = dict(zip(result.saved_ids, result.saved_persona_ids))
+    return {
+        "personas": [
+            _persona_to_response(replace(p, id=saved[p.id])).model_dump()
+            for p in generated.personas
+            if p.id in saved
+        ],
+        "failed_count": len(result.failed_ids),
+        "failed_names": list(result.failed_names),
+    }
 
 
 @router.post(
@@ -375,7 +415,7 @@ def _run_generate_personas(
     summary="AIペルソナを生成する",
     description="テキストデータからAIペルソナを生成します。処理は非同期で実行され、ジョブIDが返されます。GET /api/jobs/{job_id} でステータスと結果を確認してください。",
 )
-async def generate_personas(req: GeneratePersonasRequest) -> Any:
+async def generate_personas(request: Request, req: GeneratePersonasRequest) -> Any:
     try:
         file_contents: list[tuple[bytes, str]] = [
             (text.encode("utf-8"), f"input_{i}.txt")
@@ -383,6 +423,8 @@ async def generate_personas(req: GeneratePersonasRequest) -> Any:
         ]
         jm = get_job_manager()
         job_id = jm.submit(
+            _principal(request),
+            "persona_generation",
             _run_generate_personas,
             file_contents,
             req.data_type,
@@ -391,6 +433,9 @@ async def generate_personas(req: GeneratePersonasRequest) -> Any:
             req.custom_prompt,
         )
         return JobResponse(job_id=job_id, status="pending")
+    except CodedError:
+        # No permission (ACCESS_DENIED) and the like are left to the shared exception handler
+        raise
     except Exception as e:
         logger.error(f"Failed to submit persona generation job: {e}")
         raise HTTPException(
@@ -403,31 +448,34 @@ async def generate_personas(req: GeneratePersonasRequest) -> Any:
 
 
 def _run_classic_discussion(
+    principal: Principal,
     personas: list,
     topic: str,
     categories: list | None,
-    rounds: int = 3,
+    rounds: int,
 ) -> dict:
-    """Classic議論をバックグラウンドで実行"""
+    """Run a classic discussion in the background (run and saved as the submitting user).
+
+    ``rounds`` is accepted only to share the agent runner's signature; classic discussions have no rounds.
+    """
     dm = get_discussion_manager()
     cats = (
         [InsightCategory.from_dict(c.model_dump()) for c in categories]
         if categories
         else None
     )
-    discussion = dm.run_classic_discussion(
-        personas=personas, topic=topic, categories=cats
-    )
-    return _discussion_detail(discussion)
+    discussion = dm.run_classic_discussion(principal, personas, topic, categories=cats)
+    return _discussion_detail(dm.get_discussion(principal, discussion.id))
 
 
 def _run_agent_discussion(
+    principal: Principal,
     personas: list,
     topic: str,
     categories: list | None,
-    rounds: int = 3,
+    rounds: int = DEFAULT_ROUNDS,
 ) -> dict:
-    """Agent議論をバックグラウンドで実行"""
+    """Run an agent discussion in the background."""
     adm = get_agent_discussion_manager()
     cats = (
         [InsightCategory.from_dict(c.model_dump()) for c in categories]
@@ -435,20 +483,20 @@ def _run_agent_discussion(
         else None
     )
     discussion = adm.run_agent_discussion_full(
-        personas=personas,
-        topic=topic,
-        rounds=rounds,
-        categories=cats,
+        principal, personas, topic, rounds=rounds, categories=cats
     )
-    return _discussion_detail(discussion)
+    return _discussion_detail(
+        get_discussion_manager().get_discussion(principal, discussion.id)
+    )
 
 
 def _discussion_detail(discussion: Any) -> dict:
+    """``DiscussionView`` -> the JSON of ``DiscussionDetailResponse``."""
     return DiscussionDetailResponse(
         id=discussion.id,
         topic=discussion.topic,
         mode=discussion.mode,
-        participants=discussion.participants,
+        participants=discussion.participant_ids,
         messages=[
             MessageResponse(
                 persona_id=m.persona_id,
@@ -479,16 +527,25 @@ def _discussion_detail(discussion: Any) -> dict:
     summary="ペルソナ間の議論を実行する",
     description="指定されたペルソナ間で議論を実行します。処理は非同期で実行され、ジョブIDが返されます。GET /api/jobs/{job_id} でステータスと結果を確認してください。",
 )
-async def run_discussion(req: RunDiscussionRequest) -> Any:
+async def run_discussion(request: Request, req: RunDiscussionRequest) -> Any:
     try:
-        personas = _resolve_personas(req.persona_ids)
+        principal = _principal(request)
+        personas = await _resolve_personas(principal, req.persona_ids)
         jm = get_job_manager()
         runner = (
             _run_classic_discussion if req.mode == "classic" else _run_agent_discussion
         )
-        job_id = jm.submit(runner, personas, req.topic, req.categories, req.rounds)
+        job_id = jm.submit(
+            principal,
+            "discussion",
+            runner,
+            personas,
+            req.topic,
+            req.categories,
+            req.rounds,
+        )
         return JobResponse(job_id=job_id, status="pending")
-    except HTTPException:
+    except (HTTPException, CodedError):
         raise
     except Exception as e:
         logger.error(f"Failed to submit discussion job: {e}")
@@ -507,20 +564,17 @@ async def run_discussion(req: RunDiscussionRequest) -> Any:
     summary="議論結果を取得する",
     description="指定されたIDの議論結果（メッセージ、インサイト含む）を取得します。",
 )
-async def get_discussion_detail(discussion_id: str) -> Any:
+async def get_discussion_detail(request: Request, discussion_id: str) -> Any:
+    # Unreadable/nonexistent gives DISCUSSION_NOT_FOUND (the shared exception handler turns it into 404)
     try:
-        dm = get_discussion_manager()
-        discussion = dm.get_discussion(discussion_id)
-        if not discussion:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-            )
-        return _discussion_detail(discussion)
-    except HTTPException:
+        view = await anyio.to_thread.run_sync(
+            get_discussion_manager().get_discussion, _principal(request), discussion_id
+        )
+        return _discussion_detail(view)
+    except CodedError:
         raise
     except Exception as e:
-        logger.error(f"Failed to fetch discussion: {e}")
+        logger.error(f"Failed to fetch discussion: {type(e).__name__}")
         raise HTTPException(
             status_code=500,
             detail=user_message_for(e, default="議論の取得に失敗しました"),
@@ -537,15 +591,16 @@ async def get_discussion_detail(discussion_id: str) -> Any:
     summary="議論結果からインサイトを生成する",
     description="保存済みの議論結果からインサイトを生成します。処理は非同期で実行され、ジョブIDが返されます。GET /api/jobs/{job_id} でステータスと結果を確認してください。",
 )
-async def generate_insights(discussion_id: str, req: GenerateInsightsRequest) -> Any:
+async def generate_insights(
+    request: Request, discussion_id: str, req: GenerateInsightsRequest
+) -> Any:
     try:
         dm = get_discussion_manager()
-        discussion = dm.get_discussion(discussion_id)
-        if not discussion:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-            )
+        principal = _principal(request)
+        # Before submitting, check ai:execute and that the caller can manage it (403 / 404)
+        await anyio.to_thread.run_sync(
+            dm.check_insights_allowed, principal, discussion_id
+        )
 
         cats = (
             [InsightCategory.from_dict(c.model_dump()) for c in req.categories]
@@ -553,8 +608,9 @@ async def generate_insights(discussion_id: str, req: GenerateInsightsRequest) ->
             else None
         )
 
-        def _run() -> list[dict]:
-            insights = dm.generate_insights(discussion, categories=cats)
+        def _run(principal: Principal) -> list[dict]:
+            # Save the generated insights to the discussion (same as regeneration; the report and documents remain)
+            insights = dm.regenerate_insights(principal, discussion_id, cats)
             return [
                 InsightResponse(
                     category=i.category,
@@ -566,9 +622,9 @@ async def generate_insights(discussion_id: str, req: GenerateInsightsRequest) ->
             ]
 
         jm = get_job_manager()
-        job_id = jm.submit(_run)
+        job_id = jm.submit(principal, "insights", _run)
         return JobResponse(job_id=job_id, status="pending")
-    except HTTPException:
+    except (HTTPException, CodedError):
         raise
     except Exception as e:
         logger.error(f"Failed to generate insight: {e}")
@@ -587,14 +643,17 @@ async def generate_insights(discussion_id: str, req: GenerateInsightsRequest) ->
     summary="ペルソナにインタビューする",
     description="指定されたペルソナに質問を送り、回答を取得します。1回の呼び出しで1ターン（質問→回答）のみ実行され、会話コンテキストは保持されません。",
 )
-async def run_interview(req: RunInterviewRequest) -> Any:
+async def run_interview(request: Request, req: RunInterviewRequest) -> Any:
     try:
-        personas = _resolve_personas(req.persona_ids)
+        principal = _principal(request)
+        personas = await _resolve_personas(principal, req.persona_ids)
         im = get_interview_manager()
-        session = im.start_interview_session(personas=personas)
+        session = await anyio.to_thread.run_sync(
+            im.start_interview_session, principal, personas
+        )
         try:
-            responses = im.send_user_message(
-                session_id=session.id, message=req.question
+            reply = await anyio.to_thread.run_sync(
+                im.send_user_message, principal, session.id, req.question
             )
             return [
                 MessageResponse(
@@ -604,14 +663,16 @@ async def run_interview(req: RunInterviewRequest) -> Any:
                     timestamp=m.timestamp.isoformat(),
                     message_type=m.message_type,
                 )
-                for m in responses
+                for m in reply.responses
             ]
         finally:
-            im.end_interview_session(session.id)
-    except HTTPException:
+            await anyio.to_thread.run_sync(
+                im.end_interview_session, principal, session.id
+            )
+    except (HTTPException, CodedError):
         raise
     except Exception as e:
-        logger.error(f"Interview error: {e}")
+        logger.error(f"Interview error: {type(e).__name__}")
         raise HTTPException(
             status_code=500,
             detail=user_message_for(e, default="インタビューの実行に失敗しました"),
@@ -621,23 +682,35 @@ async def run_interview(req: RunInterviewRequest) -> Any:
 # --- job status ---
 
 
+# Passive request: repeated status checks. Listed in PASSIVE_REQUESTS of web/auth_middleware.py
 @router.get(
     "/jobs/{job_id}",
     response_model=JobResponse,
     summary="非同期ジョブのステータスを確認する",
     description="非同期ジョブ（ペルソナ生成、議論実行）のステータスと結果を取得します。statusがcompletedの場合、resultに結果が含まれます。",
 )
-async def get_job(job_id: str) -> Any:
+async def get_job(request: Request, job_id: str) -> Any:
+    # Only the submitting user. Someone else's, no submitter, or nonexistent makes JobManager
+    # raise JOB_NOT_FOUND, and LOOKUP_UNAVAILABLE if Jobs is unreachable.
+    # Both become {detail, error_code} in the shared handler (not caught here).
     jm = get_job_manager()
-    job = jm.get(job_id)
-    if not job:
-        raise HTTPException(
-            status_code=404,
-            detail=user_message_for_code(ErrorCode.JOB_NOT_FOUND),
-        )
-    return JobResponse(
+    job = await anyio.to_thread.run_sync(jm.get, _principal(request), job_id)
+    response = JobResponse(
         job_id=job.id,
         status=job.status.value,
         result=job.result,
-        error="処理中にエラーが発生しました" if job.error else None,
+        # A failure is kept as a code and the wording comes from the catalog (the exception text is not returned)
+        error=user_message_for_code(job.error_code) if job.error_code else None,
+        error_code=job.error_code,
     )
+    stored = job.result
+    if (
+        job.job_type == "persona_generation"
+        and isinstance(stored, dict)
+        and "personas" in stored
+    ):
+        # Generation job: result stays a persona array, with the ones that could not be saved added
+        response.result = stored["personas"]
+        response.failed_count = stored.get("failed_count")
+        response.failed_names = stored.get("failed_names")
+    return response

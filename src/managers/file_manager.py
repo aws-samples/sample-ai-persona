@@ -1,38 +1,63 @@
 """
-ファイル管理マネージャー
-ファイルアップロード、検証、保存機能を提供
+File management manager.
+Provides file upload, validation and storage.
+
+Rules:
+
+- Uploads (discussion documents, template images) take the user and put the
+  S3 key at ``uploads/{owner_sub}/{file_type}/{file_id}_{original_name}`` with a
+  ``pending=true`` tag, and write ``owner_sub`` and a 24-hour
+  ``expires_at`` to the metadata (``UploadedFiles``)
+- Attaching to a parent and the delivery decision belong to the ``FileAttachments`` component
+- Files imported into memory are not stored (``convert_file_to_markdown`` only checks and converts)
+- ``check_preview_path`` / ``deliver_preview`` pass and serve only paths that satisfy
+  the shape, metadata match and ``can_read_file`` (arbitrary S3 paths are not
+  accepted; delivery goes through ``AssetDelivery``)
 """
 
-import uuid
 import hashlib
+import logging
 import mimetypes
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any, TYPE_CHECKING
-from datetime import datetime
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from ..config import config
+from ..models.asset_delivery import AssetHandle, DeliveryResult, SizeLimit
+from ..models.authz import Permission, Principal
 from ..models.errors import CodedError, ErrorCode
-from ..services.database_service import DatabaseService, DatabaseError
+from ..models.uploaded_file import PENDING_TAG, UploadedFile, file_id_from_key
 from ..services.service_factory import service_factory
+from .components.access_policy import AccessPolicy
+from .components.asset_delivery import AssetDelivery
+from .components.file_attachments import FileAttachments
+from .components.sharing_runtime import build_access_parts, shared_access_parts
 
 if TYPE_CHECKING:
     from ..services.s3_service import S3Service
+    from ..services.stores.uploaded_file_store import UploadedFileStore
+
+logger = logging.getLogger(__name__)
+
+#: Lifetime of the presigned URL of a template image preview
+PREVIEW_URL_EXPIRATION_SECONDS = 3600
 
 
 class FileUploadError(CodedError):
-    """ファイルアップロード関連のエラー。
+    """
+    File upload errors.
 
-    アップロード時のバリデーション失敗と、ファイル操作そのものの失敗の
-    両方を表すため、code は raise 箇所ごとに指定する。
+    Represents both validation failures at upload and failures of the file
+    operation itself, so the code is given at each raise site.
     """
 
 
 class FileSecurityError(CodedError):
-    """ファイルセキュリティ関連のエラー"""
+    """File security error"""
 
 
 class FileMetadata:
-    """ファイルメタデータクラス"""
+    """File metadata class"""
 
     def __init__(
         self,
@@ -57,7 +82,7 @@ class FileMetadata:
         self.file_type = file_type
 
     def to_dict(self) -> Dict[str, Any]:
-        """辞書形式に変換"""
+        """Convert to a dict"""
         return {
             "file_id": self.file_id,
             "original_filename": self.original_filename,
@@ -71,38 +96,51 @@ class FileMetadata:
 
 
 class FileManager:
-    """ファイル管理クラス"""
+    """File management class"""
 
-    # 議論用ドキュメントの許可形式
+    # Allowed formats for discussion documents
     DISCUSSION_DOCUMENT_FORMATS = {".png", ".jpg", ".jpeg", ".pdf"}
-    DISCUSSION_DOCUMENT_MAX_SIZE = 10 * 1024 * 1024  # 10MB per file（アプリ運用上限）
-    # 画像1枚の上限はClaude(Bedrock)モデルの制約。configを single source of truth とする
+    DISCUSSION_DOCUMENT_MAX_SIZE = 10 * 1024 * 1024  # 10MB per file
+    # The per-image limit comes from the Claude (Bedrock) model constraint. config is the single source of truth
     DISCUSSION_IMAGE_MAX_SIZE = config.MAX_IMAGE_SIZE  # 5MB per image
-    # リクエストペイロード全体の上限（PDF含む全コンテンツ合算）。configを single source of truth とする
+    # Limit on the whole request payload (all content including PDFs). config is the single source of truth
     DISCUSSION_DOCUMENT_TOTAL_MAX_SIZE = config.MAX_REQUEST_PAYLOAD_SIZE  # 32MB total
     DISCUSSION_IMAGE_MIMES = {"image/png", "image/jpeg"}
 
-    # 知識ファイルの許可形式
+    # Allowed formats for knowledge files
     KNOWLEDGE_FILE_FORMATS = {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md"}
     KNOWLEDGE_FILE_MAX_SIZE = 10 * 1024 * 1024  # 10MB
 
-    # ペルソナ生成ソースの許可形式（PDF/DOCX 等のバイナリ形式を含む）
+    # Allowed formats for persona generation sources (including binary formats such as PDF/DOCX)
     PERSONA_SOURCE_FORMATS = {".txt", ".md", ".pdf", ".docx", ".doc", ".csv"}
 
-    # アンケート画像の許可形式
+    # Allowed formats for survey images
     SURVEY_IMAGE_FORMATS = {".png", ".jpg", ".jpeg"}
-    # 画像1枚の上限はClaude(Bedrock)モデルの制約。configを single source of truth とする
+    # The per-image limit comes from the Claude (Bedrock) model constraint. config is the single source of truth
     SURVEY_IMAGE_MAX_SIZE = config.MAX_IMAGE_SIZE  # 5MB per file
 
     def __init__(
         self,
-        db_service: Optional[DatabaseService] = None,
         s3_service: Optional["S3Service"] = None,
+        file_store: Optional["UploadedFileStore"] = None,
+        attachments: Optional[FileAttachments] = None,
+        clock: Optional[Callable[[], datetime]] = None,
+        asset_delivery: Optional[AssetDelivery] = None,
     ):
-        """ファイルマネージャーの初期化"""
+        """
+        Initialize the file manager.
+
+        Args:
+            s3_service: S3 (saves locally when not configured)
+            file_store: Upload metadata (optional, built on first use)
+            attachments: The per-task ``FileAttachments`` (optional)
+            clock: Aware-UTC clock (tests)
+            asset_delivery: Serves template images (built
+                from ``s3_service`` and ``Config.ASSET_DELIVERY`` when omitted)
+        """
+        self._delivery = asset_delivery
         self.upload_dir = config.upload_dir
         self.discussion_doc_dir = Path("discussion_documents")
-        self.knowledge_files_dir = Path("knowledge_files")
         self.survey_images_dir = Path("survey_images")
         if s3_service is not None:
             self.s3_service = s3_service
@@ -112,15 +150,39 @@ class FileManager:
             except RuntimeError:
                 self.s3_service = None  # type: ignore[assignment]
 
-        # Use singleton database service if not provided
-        self.db_service = db_service or service_factory.get_database_service()
+        self._file_store = file_store
+        self._attachments = attachments
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-        # アップロードディレクトリの作成（ローカルストレージ使用時のみ）
+        # Create the upload directory (only when using local storage)
         if not self.s3_service:
             self.upload_dir.mkdir(parents=True, exist_ok=True)
             self.discussion_doc_dir.mkdir(parents=True, exist_ok=True)
-            self.knowledge_files_dir.mkdir(parents=True, exist_ok=True)
             self.survey_images_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def _asset_delivery(self) -> AssetDelivery:
+        if self._delivery is not None:
+            return self._delivery
+        return AssetDelivery(self.s3_service, config.ASSET_DELIVERY)
+
+    @property
+    def _store(self) -> "UploadedFileStore":
+        if self._file_store is None:
+            self._file_store = service_factory.get_uploaded_file_store()
+        return self._file_store
+
+    @property
+    def _file_attachments(self) -> FileAttachments:
+        if self._attachments is None:
+            self._attachments = shared_access_parts(
+                lambda: build_access_parts(
+                    service_factory.get_authz_lookup_service(),
+                    service_factory.get_uploaded_file_store(),
+                    service_factory.get_optional_s3_service(),
+                )
+            ).files
+        return self._attachments
 
     def validate_persona_source_file(self, filename: str, file_content: bytes) -> None:
         """Validate a persona-generation source file before text extraction.
@@ -158,19 +220,19 @@ class FileManager:
 
     def _validate_discussion_document(self, filename: str, file_content: bytes) -> bool:
         """
-        議論用ドキュメントの形式を検証する
+        Validate the format of a discussion document.
 
         Args:
-            filename: ファイル名
-            file_content: ファイル内容（バイト）
+            filename: File name
+            file_content: File content (bytes)
 
         Returns:
-            bool: 検証結果（True: 有効）
+            bool: Validation result (True: valid)
 
         Raises:
-            FileUploadError: ファイル形式が無効な場合
+            FileUploadError: If the file format is invalid
         """
-        # ファイル拡張子チェック
+        # File extension check
         file_ext = Path(filename).suffix.lower()
         if file_ext not in self.DISCUSSION_DOCUMENT_FORMATS:
             raise FileUploadError(
@@ -181,7 +243,7 @@ class FileManager:
                 },
             )
 
-        # MIMEタイプチェック（簡易）
+        # MIME type check (simple)
         mime_type = mimetypes.guess_type(filename)[0]
         allowed_mimes = {"image/png", "image/jpeg", "application/pdf"}
         if mime_type not in allowed_mimes:
@@ -190,7 +252,7 @@ class FileManager:
                 code=ErrorCode.FILE_MIME_UNSUPPORTED,
             )
 
-        # ファイルサイズチェック（画像はBedrockの上限に合わせて5MB）
+        # File size check (images are 5MB to match Bedrock's limit)
         is_image = mime_type in self.DISCUSSION_IMAGE_MIMES
         size_limit = (
             self.DISCUSSION_IMAGE_MAX_SIZE
@@ -204,7 +266,7 @@ class FileManager:
                 context={"max_size_mb": size_limit / (1024 * 1024)},
             )
 
-        # ファイル内容が空でないかチェック
+        # Check that the file content is not empty
         if len(file_content) == 0:
             raise FileUploadError("file is empty", code=ErrorCode.FILE_EMPTY)
 
@@ -212,22 +274,25 @@ class FileManager:
 
     def convert_file_to_markdown(self, file_content: bytes, filename: str) -> str:
         """
-        ファイルをマークダウンに変換する
+        Convert a knowledge file to Markdown after a safety check (nothing is stored).
 
         Args:
-            file_content: ファイル内容（バイト）
-            filename: ファイル名
+            file_content: File content (bytes)
+            filename: File name
 
         Returns:
-            str: マークダウン化されたテキスト
+            str: Text converted to Markdown
 
         Raises:
-            FileUploadError: 変換に失敗した場合
+            FileSecurityError: If the file name or content fails the safety check
+            FileUploadError: If the format, size or emptiness is invalid, or conversion fails
         """
         from markitdown import MarkItDown
         import io
 
-        # ファイル拡張子チェック
+        self._security_check(filename, file_content, allow_binary=True)
+
+        # File extension check
         file_ext = Path(filename).suffix.lower()
         if file_ext not in self.KNOWLEDGE_FILE_FORMATS:
             raise FileUploadError(
@@ -236,13 +301,23 @@ class FileManager:
                 context={"allowed_formats": ", ".join(self.KNOWLEDGE_FILE_FORMATS)},
             )
 
+        if len(file_content) > self.KNOWLEDGE_FILE_MAX_SIZE:
+            raise FileUploadError(
+                f"file size {len(file_content)} exceeds limit "
+                f"{self.KNOWLEDGE_FILE_MAX_SIZE}",
+                code=ErrorCode.FILE_TOO_LARGE,
+                context={"max_size_mb": self.KNOWLEDGE_FILE_MAX_SIZE / (1024 * 1024)},
+            )
+        if len(file_content) == 0:
+            raise FileUploadError("file is empty", code=ErrorCode.FILE_EMPTY)
+
         try:
             md = MarkItDown()
-            # BytesIOオブジェクトを作成してファイル名を設定
+            # Create a BytesIO object and set the file name
             file_stream = io.BytesIO(file_content)
             file_stream.name = filename
 
-            # マークダウンに変換
+            # Convert to Markdown
             result = md.convert_stream(file_stream)
             return result.text_content
 
@@ -253,45 +328,34 @@ class FileManager:
             ) from e
 
     def upload_discussion_document(
-        self, file_content: bytes, filename: str
+        self, principal: Principal, file_content: bytes, filename: str
     ) -> FileMetadata:
         """
-        議論用ドキュメントをアップロードする
+        Upload a discussion document (own key, 24-hour expiry).
 
         Args:
-            file_content: ファイル内容（バイト）
-            filename: 元のファイル名
+            principal: The uploader (needs resource:create)
+            file_content: File content (bytes)
+            filename: Original file name
 
         Returns:
-            FileMetadata: ファイルメタデータ
+            FileMetadata: File metadata
 
         Raises:
-            FileUploadError: アップロード処理でエラーが発生した場合
+            AccessDeniedError: No resource:create
+            FileUploadError: If an error occurs during upload
         """
+        AccessPolicy.require(principal, Permission.RESOURCE_CREATE)
         try:
-            # セキュリティチェック（バイナリファイルを許可）
+            # Security check (binary files allowed)
             self._security_check(filename, file_content, allow_binary=True)
 
-            # 議論用ドキュメント形式検証
+            # Discussion document format validation
             self._validate_discussion_document(filename, file_content)
 
-            # ファイルメタデータを生成
-            file_metadata = self._create_file_metadata(
-                filename, file_content, file_type="discussion_document"
+            return self._store_upload(
+                principal, file_content, filename, file_type="discussion_document"
             )
-
-            # ファイルを安全に保存
-            saved_file_path = self._save_file_securely(
-                file_content,
-                file_metadata.saved_filename,
-                file_type="discussion_document",
-            )
-            file_metadata.file_path = saved_file_path
-
-            # メタデータをデータベースに保存
-            self._save_file_metadata(file_metadata, file_type="discussion_document")
-
-            return file_metadata
 
         except (FileUploadError, FileSecurityError):
             raise
@@ -301,23 +365,92 @@ class FileManager:
                 code=ErrorCode.FILE_OPERATION_FAILED,
             ) from e
 
-    def upload_survey_image(self, file_content: bytes, filename: str) -> FileMetadata:
+    def upload_interview_attachment(
+        self,
+        principal: Principal,
+        file_content: bytes,
+        filename: str,
+        mime_type: Optional[str] = None,
+    ) -> FileMetadata:
         """
-        アンケート用画像をアップロードする
+        Upload an interview attachment (same mechanism as discussion documents).
+
+        It is stored under the user's own key, with the ``pending`` tag and a 24-hour
+        expiry, and the session holds only the ID. Type and size checks stay as
+        the interview has always done them (images use ``MAX_IMAGE_SIZE``, everything
+        else ``MAX_FILE_SIZE``).
 
         Args:
-            file_content: ファイル内容（バイト）
-            filename: 元のファイル名
+            principal: The uploader (needs resource:create)
+            file_content: File content (bytes)
+            filename: Original file name
+            mime_type: The type the browser sent (used when it cannot be told from the file name)
 
         Returns:
-            FileMetadata: ファイルメタデータ
+            FileMetadata: File metadata
 
         Raises:
-            FileUploadError: アップロード処理でエラーが発生した場合
+            AccessDeniedError: No resource:create
+            FileUploadError: ``FILE_MIME_UNSUPPORTED``, ``FILE_TOO_LARGE``,
+                ``FILE_OPERATION_FAILED``
         """
+        from .shared.document_loader import is_image_type, is_supported_mime_type
+
+        AccessPolicy.require(principal, Permission.RESOURCE_CREATE)
+        kind = mimetypes.guess_type(filename)[0] or mime_type or ""
+        if not is_supported_mime_type(kind):
+            raise FileUploadError(
+                f"mime type {kind!r} not supported for interview attachments",
+                code=ErrorCode.FILE_MIME_UNSUPPORTED,
+            )
+        size_limit = (
+            config.MAX_IMAGE_SIZE if is_image_type(kind) else config.MAX_FILE_SIZE
+        )
+        if len(file_content) > size_limit:
+            raise FileUploadError(
+                f"attachment size {len(file_content)} exceeds limit {size_limit}",
+                code=ErrorCode.FILE_TOO_LARGE,
+                context={"max_size_mb": size_limit / (1024 * 1024)},
+            )
         try:
             self._security_check(filename, file_content, allow_binary=True)
-            # 形式・サイズ検証
+            return self._store_upload(
+                principal,
+                file_content,
+                filename,
+                file_type="discussion_document",
+                mime_type=kind,
+            )
+        except (FileUploadError, FileSecurityError):
+            raise
+        except Exception as e:
+            raise FileUploadError(
+                f"interview attachment upload failed ({type(e).__name__})",
+                code=ErrorCode.FILE_OPERATION_FAILED,
+            ) from e
+
+    def upload_survey_image(
+        self, principal: Principal, file_content: bytes, filename: str
+    ) -> FileMetadata:
+        """
+        Upload a survey image (own key, 24-hour expiry).
+
+        Args:
+            principal: The uploader (needs resource:create)
+            file_content: File content (bytes)
+            filename: Original file name
+
+        Returns:
+            FileMetadata: File metadata
+
+        Raises:
+            AccessDeniedError: No resource:create
+            FileUploadError: If an error occurs during upload
+        """
+        AccessPolicy.require(principal, Permission.RESOURCE_CREATE)
+        try:
+            self._security_check(filename, file_content, allow_binary=True)
+            # Format and size validation
             file_ext = Path(filename).suffix.lower()
             if file_ext not in self.SURVEY_IMAGE_FORMATS:
                 raise FileUploadError(
@@ -335,15 +468,9 @@ class FileManager:
             if len(file_content) == 0:
                 raise FileUploadError("file is empty", code=ErrorCode.FILE_EMPTY)
 
-            file_metadata = self._create_file_metadata(
-                filename, file_content, file_type="survey_image"
+            return self._store_upload(
+                principal, file_content, filename, file_type="survey_image"
             )
-            saved_file_path = self._save_file_securely(
-                file_content, file_metadata.saved_filename, file_type="survey_image"
-            )
-            file_metadata.file_path = saved_file_path
-            self._save_file_metadata(file_metadata, file_type="survey_image")
-            return file_metadata
         except (FileUploadError, FileSecurityError):
             raise
         except Exception as e:
@@ -352,232 +479,223 @@ class FileManager:
                 code=ErrorCode.FILE_OPERATION_FAILED,
             ) from e
 
-    def upload_knowledge_file(
-        self, file_content: bytes, filename: str
-    ) -> Tuple[FileMetadata, str]:
-        """
-        知識ファイルをアップロードしてマークダウンに変換する
+    def check_preview_path(self, principal: Principal, file_path: str) -> None:
+        """Check that ``file_path`` is a template image the user may read.
 
-        Args:
-            file_content: ファイル内容（バイト）
-            filename: 元のファイル名
-
-        Returns:
-            Tuple[FileMetadata, str]: (ファイルメタデータ, マークダウン化した内容)
+        Nothing is signed or opened; the router then embeds the app's own
+        preview route for this path.
 
         Raises:
-            FileUploadError: アップロード処理でエラーが発生した場合
+            FileUploadError: ``FILE_NOT_FOUND``
         """
+        self._readable_preview(principal, file_path)
+
+    def deliver_preview(self, principal: Principal, file_path: str) -> DeliveryResult:
+        """Serve a template image after the preview path check.
+
+        Raises:
+            FileUploadError: ``FILE_NOT_FOUND`` (failed check or the object is
+                gone), ``ASSET_TOO_LARGE``, or ``FILE_OPERATION_FAILED`` when
+                S3 fails
+        """
+        uploaded = self._readable_preview(principal, file_path)
+        handle = AssetHandle(
+            s3_path=file_path,
+            content_type=uploaded.mime_type,
+            download_name=uploaded.original_filename,
+            size_limit=SizeLimit.UPLOAD,
+            not_found_code=ErrorCode.FILE_NOT_FOUND,
+            presigned_expiration=PREVIEW_URL_EXPIRATION_SECONDS,
+        )
         try:
-            # セキュリティチェック（バイナリファイルを許可）
-            self._security_check(filename, file_content, allow_binary=True)
-
-            # ファイルサイズチェック
-            if len(file_content) > self.KNOWLEDGE_FILE_MAX_SIZE:
-                max_size_mb = self.KNOWLEDGE_FILE_MAX_SIZE / (1024 * 1024)
-                raise FileUploadError(
-                    f"file size {len(file_content)} exceeds limit "
-                    f"{self.KNOWLEDGE_FILE_MAX_SIZE}",
-                    code=ErrorCode.FILE_TOO_LARGE,
-                    context={"max_size_mb": max_size_mb},
-                )
-
-            # ファイル内容が空でないかチェック
-            if len(file_content) == 0:
-                raise FileUploadError("file is empty", code=ErrorCode.FILE_EMPTY)
-
-            # マークダウンに変換
-            markdown_content = self.convert_file_to_markdown(file_content, filename)
-
-            # ファイルメタデータを生成
-            file_metadata = self._create_file_metadata(
-                filename, file_content, file_type="knowledge_file"
-            )
-
-            # ファイルを安全に保存
-            saved_file_path = self._save_file_securely(
-                file_content, file_metadata.saved_filename, file_type="knowledge_file"
-            )
-            file_metadata.file_path = saved_file_path
-
-            # メタデータをデータベースに保存
-            self._save_file_metadata(file_metadata, file_type="knowledge_file")
-
-            return file_metadata, markdown_content
-
-        except (FileUploadError, FileSecurityError):
-            raise
-        except Exception as e:
+            return self._asset_delivery.deliver(handle, error_type=FileUploadError)
+        except FileUploadError as e:
+            if e.code is not ErrorCode.S3_OPERATION_FAILED:
+                raise
+            logger.warning("Preview could not be served: S3 failed")
             raise FileUploadError(
-                f"knowledge file upload failed ({type(e).__name__})",
+                "preview delivery failed", code=ErrorCode.FILE_OPERATION_FAILED
+            ) from e
+        except Exception as e:
+            logger.warning("Preview could not be served: %s", type(e).__name__)
+            raise FileUploadError(
+                f"preview delivery failed ({type(e).__name__})",
                 code=ErrorCode.FILE_OPERATION_FAILED,
             ) from e
 
-    # プライベートメソッド
+    def _readable_preview(self, principal: Principal, file_path: str) -> UploadedFile:
+        """The upload behind a template image path the user may read.
+
+        Only ``s3://{bucket}/uploads/{owner}/survey_image/{file_id}_{name}`` is
+        accepted, where ``file_id`` is a UUID whose metadata holds exactly that
+        key and ``FileAttachments.can_read_file`` passes. Anything else gets
+        ``FILE_NOT_FOUND``.
+
+        Raises:
+            FileUploadError: ``FILE_NOT_FOUND``
+        """
+        not_found = FileUploadError(
+            "preview path is not a readable upload", code=ErrorCode.FILE_NOT_FOUND
+        )
+        if self.s3_service is None:
+            raise not_found
+        key = self.s3_service.key_of(file_path or "")
+        file_id = file_id_from_key(key or "")
+        if not key or not file_id or key.split("/")[2] != "survey_image":
+            raise not_found
+        try:
+            uploaded = self._file_attachments.readable_file(principal, file_id)
+        except CodedError as e:
+            if e.code is ErrorCode.FILE_NOT_FOUND:
+                raise not_found from e
+            raise
+        if uploaded.s3_key != key:
+            raise not_found
+        return uploaded
+
+    # Private methods
+
+    def _store_upload(
+        self,
+        principal: Principal,
+        file_content: bytes,
+        filename: str,
+        *,
+        file_type: str,
+        mime_type: Optional[str] = None,
+    ) -> FileMetadata:
+        """Place the bytes and write the metadata (owner, 24-hour expiry)."""
+        uploaded = UploadedFile.create_new(
+            owner_sub=principal.sub,
+            file_type=file_type,
+            original_filename=filename,
+            file_size=len(file_content),
+            file_hash=hashlib.sha256(file_content).hexdigest(),
+            mime_type=mime_type or mimetypes.guess_type(filename)[0] or "text/plain",
+            now=self._clock(),
+        )
+        path = self._save_file_securely(file_content, uploaded)
+        uploaded = uploaded.with_path(path)
+        try:
+            self._store.put(uploaded)
+        except Exception as e:
+            logger.error("Failed to write upload metadata", exc_info=True)
+            self._remove_object(path)
+            raise FileUploadError(
+                f"file metadata save failed ({type(e).__name__})",
+                code=ErrorCode.FILE_OPERATION_FAILED,
+            ) from e
+        return FileMetadata(
+            file_id=uploaded.id,
+            original_filename=uploaded.original_filename,
+            saved_filename=f"{uploaded.id}_{uploaded.original_filename}",
+            file_path=path,
+            file_size=uploaded.file_size,
+            file_hash=uploaded.file_hash,
+            mime_type=uploaded.mime_type,
+            uploaded_at=uploaded.uploaded_at,
+            file_type=file_type,
+        )
+
+    def _remove_object(self, path: str) -> None:
+        try:
+            if self.s3_service is not None and path.startswith("s3://"):
+                self.s3_service.delete_file(path)
+            elif path:
+                Path(path).unlink(missing_ok=True)
+        except Exception:
+            logger.warning("Uploaded object left in place", exc_info=True)
 
     def _security_check(
         self, filename: str, file_content: bytes, allow_binary: bool = False
     ) -> None:
         """
-        ファイルのセキュリティチェックを実行する
+        Run security checks on a file.
 
         Args:
-            filename: ファイル名
-            file_content: ファイル内容
-            allow_binary: バイナリファイルを許可するかどうか
+            filename: File name
+            file_content: File content
+            allow_binary: Whether binary files are allowed
 
         Raises:
-            FileSecurityError: セキュリティ上の問題がある場合
+            FileSecurityError: If there is a security problem
         """
-        # ファイル名の安全性チェック
+        # File name safety check
         if ".." in filename or "/" in filename or "\\" in filename:
             raise FileSecurityError(
                 "filename contains a path traversal or invalid character",
                 code=ErrorCode.FILE_NAME_INVALID,
             )
 
-        # ファイル名の長さチェック
+        # File name length check
         if len(filename) > 255:
             raise FileSecurityError(
                 f"filename length {len(filename)} exceeds 255",
                 code=ErrorCode.FILE_NAME_TOO_LONG,
             )
 
-        # 隠しファイルのチェック
+        # Hidden file check
         if filename.startswith("."):
             raise FileSecurityError(
                 "filename starts with a dot", code=ErrorCode.FILE_HIDDEN_NOT_ALLOWED
             )
 
-        # バイナリファイルの簡易チェック（NULL文字の存在）
-        # allow_binaryがTrueの場合はスキップ
-        if not allow_binary and b"\x00" in file_content[:1024]:  # 最初の1KBをチェック
+        # Simple binary file check (presence of NUL characters)
+        # Skipped when allow_binary is True
+        if not allow_binary and b"\x00" in file_content[:1024]:  # Check the first 1KB
             raise FileSecurityError(
                 "NUL byte found in the first 1KB",
                 code=ErrorCode.FILE_BINARY_NOT_ALLOWED,
             )
 
-    def _create_file_metadata(
-        self,
-        original_filename: str,
-        file_content: bytes,
-        file_type: str = "persona_interview",
-    ) -> FileMetadata:
+    def _save_file_securely(self, file_content: bytes, uploaded: UploadedFile) -> str:
         """
-        ファイルメタデータを作成する
+        Store a file safely.
 
-        Args:
-            original_filename: 元のファイル名
-            file_content: ファイル内容
-            file_type: ファイルタイプ ('persona_interview' or 'discussion_document')
+        On S3 it is placed at the per-owner key (``uploaded.s3_key``) with a ``pending=true``
+        tag. In local development without S3 it is saved in a per-type directory
+        (there is no tag or lifecycle, so only the metadata's ``expires_at``
+        enforces expiry).
 
         Returns:
-            FileMetadata: ファイルメタデータ
+            str: Path of the stored file (local path or S3 path)
         """
-        file_id = str(uuid.uuid4())
-        saved_filename = f"{file_id}_{original_filename}"
-        file_size = len(file_content)
-        file_hash = hashlib.sha256(file_content).hexdigest()
-        mime_type = mimetypes.guess_type(original_filename)[0] or "text/plain"
-        uploaded_at = datetime.now()
-
-        metadata = FileMetadata(
-            file_id=file_id,
-            original_filename=original_filename,
-            saved_filename=saved_filename,
-            file_path="",  # 後で設定
-            file_size=file_size,
-            file_hash=file_hash,
-            mime_type=mime_type,
-            uploaded_at=uploaded_at,
-            file_type=file_type,
-        )
-        return metadata
-
-    def _save_file_securely(
-        self, file_content: bytes, filename: str, file_type: str = "persona_interview"
-    ) -> str:
-        """
-        ファイルを安全に保存する
-
-        Args:
-            file_content: ファイル内容
-            filename: 保存するファイル名
-            file_type: ファイルタイプ ('persona_interview', 'discussion_document', 'knowledge_file')
-
-        Returns:
-            str: 保存されたファイルのパス（ローカルパスまたはS3パス）
-        """
-        # S3を使用する場合
         if self.s3_service:
-            if file_type == "discussion_document":
-                s3_key = f"discussion_documents/{filename}"
-            elif file_type == "knowledge_file":
-                s3_key = f"knowledge_files/{filename}"
-            elif file_type == "survey_image":
-                s3_key = f"survey_images/{filename}"
-            else:
-                s3_key = f"uploads/{filename}"
-            return self.s3_service.upload_file(file_content, s3_key)
+            key, value = PENDING_TAG
+            return self.s3_service.upload_file(
+                file_content,
+                uploaded.s3_key,
+                content_type=uploaded.mime_type,
+                tags={key: value},
+            )
 
-        # ローカルストレージを使用する場合
-        if file_type == "discussion_document":
-            file_path = self.discussion_doc_dir / filename
-        elif file_type == "knowledge_file":
-            file_path = self.knowledge_files_dir / filename
-        elif file_type == "survey_image":
-            file_path = self.survey_images_dir / filename
-        else:
-            file_path = self.upload_dir / filename
+        directory = (
+            self.discussion_doc_dir
+            if uploaded.file_type == "discussion_document"
+            else self.survey_images_dir
+        )
+        file_path = directory / f"{uploaded.id}_{uploaded.original_filename}"
 
-        # 一時ファイルに書き込み後、アトミックに移動
+        # Write to a temp file, then move atomically
         temp_path = file_path.with_suffix(file_path.suffix + ".tmp")
 
         try:
             with open(temp_path, "wb") as f:
                 f.write(file_content)
 
-            # アトミックな移動
+            # Atomic move
             temp_path.rename(file_path)
 
-            # ファイル権限を設定（読み取り専用）
+            # Set file permissions (read-only)
             file_path.chmod(0o644)
 
             return str(file_path.absolute())
 
         except Exception as e:
-            # 一時ファイルが残っている場合は削除
+            # Delete the temp file if it remains
             if temp_path.exists():
                 temp_path.unlink()
             raise FileUploadError(
                 f"file save failed ({type(e).__name__})",
-                code=ErrorCode.FILE_OPERATION_FAILED,
-            ) from e
-
-    def _save_file_metadata(
-        self, metadata: FileMetadata, file_type: str = "persona_interview"
-    ) -> None:
-        """
-        ファイルメタデータをデータベースに保存する
-
-        Args:
-            metadata: ファイルメタデータ
-            file_type: ファイルタイプ ('persona_interview' or 'discussion_document')
-        """
-        try:
-            self.db_service.save_uploaded_file_info(
-                file_id=metadata.file_id,
-                filename=metadata.saved_filename,
-                file_path=metadata.file_path,
-                file_size=metadata.file_size,
-                file_hash=metadata.file_hash,
-                mime_type=metadata.mime_type,
-                uploaded_at=metadata.uploaded_at,
-                original_filename=metadata.original_filename,
-                file_type=file_type,
-            )
-        except Exception as e:
-            raise DatabaseError(
-                f"file metadata save failed ({type(e).__name__})",
                 code=ErrorCode.FILE_OPERATION_FAILED,
             ) from e

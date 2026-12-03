@@ -1,6 +1,9 @@
 """§3.2 簡易議論 / §3.3 しっかり議論 / §4 議論結果の確認と保存 / §5 履歴 regression flows."""
 
+from pathlib import Path
+
 import pytest
+from PIL import Image
 from playwright.sync_api import BrowserContext, Page, expect
 
 from tests.e2e.conftest import (
@@ -177,6 +180,73 @@ def test_report_generate_save_export_delete(
     page.reload()
     page.locator('button:has-text("レポート")').first.click()
     expect(page.locator(f'#reports-container [hx-get="{report_url}"]')).to_have_count(0)
+
+
+def test_insights_are_regenerated_with_changed_categories(
+    page: Page, classic_discussion: dict[str, str], run_tag: str
+) -> None:
+    """The first category is renamed and the insights come back under it."""
+    category = f"解約の障壁 {run_tag}"
+    page.goto(f"/discussion/{classic_discussion['id']}")
+    page.locator('button:has-text("インサイト")').first.click()
+    container = page.locator("#insights-container")
+    expect(container).to_contain_text("%")
+
+    page.get_by_test_id("regenerate-insights-dialog-open-button").click()
+    dialog = page.locator("#regenerate-insights-dialog")
+    dialog.locator('input[name="categories[0][name]"]').fill(category)
+    dialog.locator('textarea[name="categories[0][description]"]').fill(
+        "解約をためらわせる手続きや心理的な負担"
+    )
+    dialog.locator('button[type="submit"]:has-text("インサイトを再生成")').click()
+
+    expect(container).to_contain_text(category, timeout=LLM_TIMEOUT_MS)
+    expect(dialog).to_be_hidden()
+    page.reload()
+    page.locator('button:has-text("インサイト")').first.click()
+    expect(page.locator("#insights-container")).to_contain_text(category)
+
+
+def test_discussion_with_a_reference_image(
+    session_context: BrowserContext,
+    page: Page,
+    generated_personas: list[dict[str, str]],
+    created: CreatedRecords,
+    run_tag: str,
+    tmp_path: Path,
+) -> None:
+    """An image attached on the setup screen is kept with the discussion (§3.1)."""
+    image = tmp_path / "package_design.jpg"
+    Image.new("RGB", (480, 320), (200, 30, 30)).save(image, "JPEG")
+
+    def attach(setup: Page) -> None:
+        setup.locator(
+            'input[type="file"][accept=".png,.jpg,.jpeg,.pdf"]'
+        ).set_input_files(image)
+        expect(setup.get_by_text("アップロード済み（1件")).to_be_visible(timeout=60_000)
+
+    discussion = _run_discussion(
+        session_context,
+        created,
+        generated_personas[:2],
+        f"{run_tag} 添付したパッケージデザインの第一印象について",
+        mode="traditional",
+        streaming=False,
+        before_start=attach,
+    )
+    page.goto(f"/discussion/{discussion['id']}")
+    expect(page.get_by_text("参考資料（1件）")).to_be_visible()
+    image_link = page.locator(f'img[alt="{image.name}"]')
+    expect(image_link).to_have_count(1)
+    # The preview is lazy-loaded; once in view it must load through the app
+    image_link.scroll_into_view_if_needed()
+    page.wait_for_function(
+        "(alt) => { const i = document.querySelector(`img[alt='${alt}']`);"
+        " return i && i.complete && i.naturalWidth > 0; }",
+        arg=image.name,
+        timeout=30_000,
+    )
+    _expect_persona_messages(page, [p["id"] for p in generated_personas[:2]])
 
 
 def test_history_search_and_delete(

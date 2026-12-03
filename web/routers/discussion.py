@@ -1,17 +1,23 @@
 """
-議論関連のルーター
+Discussion router
+
+The Router decides nothing. It passes ``request.state.principal`` to the Manager and leaves
+the decision exceptions (``*_NOT_FOUND``, ``ACCESS_DENIED``, ``LOOKUP_UNAVAILABLE``) to
+the shared exception handler. If a participant cannot be read when a discussion starts,
+it returns the stop panel (``discussion/partials/conversation_stopped.html``).
 """
 
 import logging
 import asyncio
 import json
-from datetime import datetime
-from typing import Any, Optional, List
+import queue as queue_mod
+from typing import Any, Callable, Optional, List
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
-from fastapi import APIRouter, Request, Form, HTTPException, UploadFile, File
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi import APIRouter, Request, Form, UploadFile, File
+from fastapi.responses import HTMLResponse, Response, StreamingResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from src.managers.persona_manager import PersonaManager
@@ -20,21 +26,38 @@ from src.managers.agent_discussion_manager import (
     AgentDiscussionManager,
     AgentDiscussionManagerError,
 )
+from src.managers.components.discussion_validation import (
+    DEFAULT_ROUNDS,
+    MAX_ROUNDS,
+    MIN_ROUNDS,
+)
 from src.managers.report_manager import ReportManager
 from src.managers.file_manager import FileManager, FileUploadError
 from src.config import config
-from src.models.errors import ErrorCode
+from src.models.authz import Principal
+from src.models.discussion_report import REPORT_TEMPLATE_TYPES, DiscussionReport
+from src.models.errors import (
+    CodedError,
+    ErrorCode,
+    ErrorKind,
+    ParticipantNotFoundError,
+)
+from src.models.insight import split_observation_hypothesis
 from src.models.insight_category import InsightCategory
-from src.models.model_registry import display_name_for, list_selectable_models
+from src.models.model_registry import (
+    default_selectable_model_id,
+    display_name_for,
+)
 from web.error_messages import (
+    error_kind_of,
     is_correctable,
     mark_renderable,
     toast_response,
     user_message_for,
     user_message_for_code,
 )
+from ._asset_response import asset_response, content_disposition
 from ._form_parsing import parse_persona_models
-from ._pagination import decode_cursor, encode_cursor
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +69,9 @@ from web.sanitize import render_markdown  # noqa: E402
 
 templates.env.filters["markdown"] = render_markdown
 
-# 表示用ヘルパーをテンプレートのグローバル関数として登録（persona.py と同様）。
-# country_service は ISO国コード→名前の純粋なデータ参照であり、表示ヘルパーとして
-# Router から直接利用する（アーキ規約「Router→Manager経由」の表示ヘルパー例外）。
+# Register display helpers as template global functions (same as persona.py).
+# country_service is a pure data lookup from ISO country code to name, so the Router uses it
+# directly as a display helper (the display-helper exception to the architecture rule "Router -> via Manager").
 from src.services import country_service  # noqa: E402
 from src.models.demographics import gender_label, GENDER_LABELS  # noqa: E402
 from ._persona_avatar import persona_avatar_url  # noqa: E402
@@ -57,14 +80,22 @@ templates.env.globals["country_name"] = country_service.country_name
 templates.env.globals["country_choices"] = country_service.country_choices
 templates.env.globals["gender_label"] = gender_label
 templates.env.globals["GENDER_LABELS"] = GENDER_LABELS
+templates.env.globals["split_insight"] = split_observation_hypothesis
 templates.env.globals["persona_avatar_url"] = persona_avatar_url
 templates.env.globals["model_display_name"] = display_name_for
 
-# スレッドプールエグゼキューター（同期的なAI処理を非同期で実行するため）
+# Thread pool executor (to run synchronous AI work asynchronously)
 executor = ThreadPoolExecutor(max_workers=8)
 
+#: The tab panel of the results page (``list_tabpanel``); tab switches and
+#: ``listReload`` target it and get only the panel content back.
+LIST_PANEL_ID = "discussion-list"
 
-# シングルトンマネージャーインスタンス（モジュールレベルで共有）
+#: Where the stop panel of a discussion leads back to.
+_SETUP_URL = "/discussion/setup"
+
+
+# Singleton manager instances (shared at module level)
 _persona_manager = None
 _discussion_manager = None
 _agent_discussion_manager = None
@@ -73,7 +104,7 @@ _file_manager = None
 
 
 def get_persona_manager() -> PersonaManager:
-    """PersonaManagerのシングルトンインスタンスを取得"""
+    """Get the PersonaManager singleton instance."""
     global _persona_manager
     if _persona_manager is None:
         _persona_manager = PersonaManager()
@@ -81,7 +112,7 @@ def get_persona_manager() -> PersonaManager:
 
 
 def get_discussion_manager() -> DiscussionManager:
-    """DiscussionManagerのシングルトンインスタンスを取得"""
+    """Get the DiscussionManager singleton instance."""
     global _discussion_manager
     if _discussion_manager is None:
         _discussion_manager = DiscussionManager()
@@ -89,7 +120,7 @@ def get_discussion_manager() -> DiscussionManager:
 
 
 def get_file_manager() -> FileManager:
-    """FileManagerのシングルトンインスタンスを取得"""
+    """Get the FileManager singleton instance."""
     global _file_manager
     if _file_manager is None:
         _file_manager = FileManager()
@@ -97,7 +128,7 @@ def get_file_manager() -> FileManager:
 
 
 def get_agent_discussion_manager() -> AgentDiscussionManager:
-    """AgentDiscussionManagerのシングルトンインスタンスを取得"""
+    """Get the AgentDiscussionManager singleton instance."""
     global _agent_discussion_manager
     if _agent_discussion_manager is None:
         _agent_discussion_manager = AgentDiscussionManager()
@@ -105,29 +136,58 @@ def get_agent_discussion_manager() -> AgentDiscussionManager:
 
 
 def get_report_manager() -> ReportManager:
-    """ReportManagerのシングルトンインスタンスを取得"""
+    """Get the ReportManager singleton instance."""
     global _report_manager
     if _report_manager is None:
         _report_manager = ReportManager()
     return _report_manager
 
 
-def _get_participant_personas(participant_ids: List[str]) -> dict:
-    """参加者IDからペルソナ情報を取得してマップを返す"""
-    persona_manager = get_persona_manager()
-    persona_map = {}
-    for pid in participant_ids:
-        try:
-            persona = persona_manager.get_persona(pid)
-            if persona:
-                persona_map[pid] = persona
-        except Exception:
-            pass
-    return persona_map
+def _principal(request: Request) -> Principal:
+    """The signed-in user that ``AuthMiddleware`` put on the request."""
+    principal: Principal = request.state.principal
+    return principal
+
+
+async def _run(func: Callable[..., Any], *args: Any) -> Any:
+    """Run a synchronous Manager call (DynamoDB / AI) in the worker pool."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(executor, func, *args)
+
+
+def _sse(data: dict[str, Any], event: str | None = None) -> str:
+    prefix = f"event: {event}\n" if event else ""
+    return f"{prefix}data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _sse_error(message: str) -> str:
+    return _sse({"type": "error", "message": message})
+
+
+def _attachment(filename: str) -> str:
+    """``Content-Disposition`` of a download (the name may be Japanese)."""
+    return content_disposition("attachment", filename)
+
+
+def _conversation_stopped(request: Request) -> Response:
+    """Stop panel: a participant can no longer be read; the setup form is kept."""
+    return mark_renderable(
+        templates.TemplateResponse(
+            request,
+            "discussion/partials/conversation_stopped.html",
+            {
+                "request": request,
+                "kind": "discussion",
+                "back_url": _SETUP_URL,
+                "back_label": "議論の設定へ",
+            },
+            status_code=404,
+        )
+    )
 
 
 def _parse_categories_from_form(form_data) -> Optional[List[InsightCategory]]:  # type: ignore[no-untyped-def]
-    """フォームデータからカテゴリー情報を解析"""
+    """Parse category info from form data."""
     categories = []
     index = 0
 
@@ -141,7 +201,7 @@ def _parse_categories_from_form(form_data) -> Optional[List[InsightCategory]]:  
         name = form_data.get(name_key, "").strip()
         description = form_data.get(desc_key, "").strip()
 
-        # 名前と説明が両方ある場合のみ追加
+        # Add only when both name and description are present
         if name and description:
             try:
                 category = InsightCategory(name=name, description=description)
@@ -151,14 +211,15 @@ def _parse_categories_from_form(form_data) -> Optional[List[InsightCategory]]:  
 
         index += 1
 
-    # カテゴリーが見つからない場合はNone（デフォルトを使用）
+    # None if no categories are found (the default is used)
     return categories if categories else None
 
 
 @router.get("/setup", response_class=HTMLResponse)
 async def discussion_setup_page(request: Request) -> Any:
-    """議論設定ページ（ペルソナ一覧は htmx で遅延ロード）"""
-    selectable_models = list_selectable_models(config.ENABLE_ADDITIONAL_PERSONA_MODELS)
+    """Discussion setup page (the persona list is lazy-loaded with htmx)."""
+    # The list follows the inference scope and the administrator's GPT switch
+    selectable_models = await _run(get_agent_discussion_manager().selectable_models)
     return templates.TemplateResponse(
         request,
         "discussion/setup.html",
@@ -166,28 +227,30 @@ async def discussion_setup_page(request: Request) -> Any:
             "request": request,
             "title": "議論設定",
             "selectable_models": selectable_models,
-            "enable_additional_models": config.ENABLE_ADDITIONAL_PERSONA_MODELS,
-            "default_model_id": config.AGENT_MODEL_ID,
+            "default_model_id": default_selectable_model_id(
+                selectable_models, config.AGENT_MODEL_ID
+            ),
+            "min_rounds": MIN_ROUNDS,
+            "max_rounds": MAX_ROUNDS,
+            "default_rounds": DEFAULT_ROUNDS,
         },
     )
 
 
 @router.post("/upload-document")
-async def upload_discussion_document(file: UploadFile = File(...)) -> Any:
-    """議論用ドキュメントをアップロード"""
+async def upload_discussion_document(
+    request: Request, file: UploadFile = File(...)
+) -> Any:
+    """Upload a discussion document (placed under the user's key and unusable after 24 hours)."""
     try:
         file_manager = get_file_manager()
-
-        # ファイル内容を読み込み
         file_content = await file.read()
-
-        # ファイルをアップロード
-        file_metadata = file_manager.upload_discussion_document(
-            file_content=file_content,
-            filename=file.filename,  # type: ignore[arg-type]
+        file_metadata = await _run(
+            file_manager.upload_discussion_document,
+            _principal(request),
+            file_content,
+            file.filename or "",
         )
-
-        # JSONレスポンスを返す
         return JSONResponse(
             {
                 "file_id": file_metadata.file_id,
@@ -222,33 +285,14 @@ async def upload_discussion_document(file: UploadFile = File(...)) -> Any:
 
 @router.get("/result-partial/{discussion_id}", response_class=HTMLResponse)
 async def get_discussion_result_partial(request: Request, discussion_id: str) -> Any:
-    """議論結果パーシャルを取得（リアルタイム表示完了後に使用）"""
+    """Get the discussion result partial (used after real-time display finishes). Readable users only."""
     try:
-        discussion_manager = get_discussion_manager()
-        discussion = discussion_manager.get_discussion(discussion_id)
-
-        if not discussion:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_banner.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-                        "back_url": "/discussion/results",
-                        "back_label": "議論一覧に戻る",
-                    },
-                    status_code=404,
-                )
-            )
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/discussion_result.html",
-            {"request": request, "discussion": discussion},
+        view = await _run(
+            get_discussion_manager().get_discussion, _principal(request), discussion_id
         )
-    except Exception as e:
-        logger.error(f"Failed to get discussion result partial: {e}")
+    except CodedError as e:
+        logger.info("Discussion result partial not shown", exc_info=True)
+        status = 404 if error_kind_of(e) is ErrorKind.NOT_FOUND else 503
         return mark_renderable(
             templates.TemplateResponse(
                 request,
@@ -258,248 +302,227 @@ async def get_discussion_result_partial(request: Request, discussion_id: str) ->
                     "error": user_message_for(
                         e, default="議論結果の取得に失敗しました"
                     ),
+                    "back_url": "/discussion/results",
+                    "back_label": "議論一覧に戻る",
                 },
-                status_code=500,
+                status_code=status,
             )
         )
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/discussion_result.html",
+        {"request": request, "discussion": view},
+    )
 
 
-@router.get("/stream")
+# This runs the AI and saves, so starting is a POST that goes through the CSRF check.
+# The screen reads the response stream with web/static/js/post-event-source.js. With a GET SSE,
+# an <img src> in a shared report could start it with the viewer's permissions
+@router.post("/stream")
 async def stream_discussion(
     request: Request,
-    topic: str,
-    persona_ids: str,
-    mode: str = "traditional",
-    rounds: int = 3,
-    additional_instructions: str = "",
-    enable_memory: bool = False,
-    memory_mode: str = "full",
-    enable_dataset: bool = False,
-    enable_kb: bool = False,
-    categories_json: str = "",
-    document_ids: str = "",
-    persona_models_json: str = "",
-    facilitator_model: str = "",
+    topic: str = Form(...),
+    persona_ids: str = Form(...),
+    mode: str = Form("traditional"),
+    rounds: int = Form(DEFAULT_ROUNDS),
+    additional_instructions: str = Form(""),
+    enable_memory: bool = Form(False),
+    memory_mode: str = Form("full"),
+    enable_dataset: bool = Form(False),
+    enable_kb: bool = Form(False),
+    categories_json: str = Form(""),
+    document_ids: str = Form(""),
+    persona_models_json: str = Form(""),
+    facilitator_model: str = Form(""),
 ) -> Any:
-    """議論ストリーミングエンドポイント（SSE）- 簡易モード・エージェントモード両対応"""
+    """Stream a live discussion (SSE over the POST response), classic or agent."""
+    principal = _principal(request)
+    ids = [pid.strip() for pid in persona_ids.split(",") if pid.strip()]
+
+    def single(event: str) -> StreamingResponse:
+        return StreamingResponse(iter([event]), media_type="text/event-stream")
+
+    if len(ids) < 2:
+        return single(
+            _sse_error(
+                user_message_for_code(
+                    ErrorCode.DISCUSSION_TOO_FEW_PERSONAS, {"min_personas": 2}
+                )
+            )
+        )
     try:
-        ids = persona_ids.split(",")
-        if len(ids) < 2:
-            return StreamingResponse(
-                iter(
-                    [
-                        f"data: {json.dumps({'type': 'error', 'message': user_message_for_code(ErrorCode.DISCUSSION_TOO_FEW_PERSONAS, {'min_personas': 2})}, ensure_ascii=False)}\n\n"
-                    ]
-                ),
-                media_type="text/event-stream",
+        personas = await _run(
+            get_persona_manager().get_personas_for_use, principal, ids
+        )
+    except CodedError as e:
+        if isinstance(e, ParticipantNotFoundError):
+            # Includes an unreadable participant. No reason is given; the screen shows the panel
+            return single(_sse({"type": "stopped"}))
+        logger.warning("Discussion stream not started", exc_info=True)
+        return single(
+            _sse_error(
+                user_message_for(e, default="議論の実行中にエラーが発生しました")
             )
+        )
 
-        persona_manager = get_persona_manager()
-        personas_raw = [persona_manager.get_persona(pid.strip()) for pid in ids]
-        personas = [p for p in personas_raw if p is not None]
+    # Parse category info
+    categories = None
+    if categories_json:
+        try:
+            categories = [
+                InsightCategory(name=c["name"], description=c["description"])
+                for c in json.loads(categories_json)
+            ]
+        except Exception as e:
+            logger.warning(f"Failed to parse category: {type(e).__name__}")
 
-        if len(personas) < 2:
-            return StreamingResponse(
-                iter(
-                    [
-                        f"data: {json.dumps({'type': 'error', 'message': user_message_for_code(ErrorCode.DISCUSSION_TOO_FEW_PERSONAS, {'min_personas': 2})}, ensure_ascii=False)}\n\n"
-                    ]
-                ),
-                media_type="text/event-stream",
-            )
+    doc_ids = [d.strip() for d in document_ids.split(",") if d.strip()] or None
 
-        # カテゴリー情報を解析
-        categories = None
-        if categories_json:
+    # Parse per-persona model selection (received as one URL-encoded JSON string)
+    persona_models = None
+    if persona_models_json:
+        try:
+            persona_models = json.loads(persona_models_json) or None
+        except Exception as e:
+            logger.warning(f"Failed to parse persona_models_json: {type(e).__name__}")
+
+    facilitator_model_id = facilitator_model.strip() or None
+
+    participants_data = {
+        "type": "participants",
+        "personas": [
+            {"id": p.id, "name": p.name, "avatar_url": persona_avatar_url(p)}
+            for p in personas
+        ],
+        "mode": mode,
+    }
+
+    async def event_generator() -> Any:
+        yield _sse(participants_data)
+
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def run_sync_generator() -> None:
             try:
-                categories_data = json.loads(categories_json)
-                categories = [
-                    InsightCategory(name=c["name"], description=c["description"])
-                    for c in categories_data
-                ]
-            except Exception as e:
-                logger.warning(f"Failed to parse category: {e}")
-
-        # ドキュメントIDを解析
-        doc_ids = None
-        if document_ids:
-            doc_ids = [did.strip() for did in document_ids.split(",") if did.strip()]
-
-        # per-persona モデル選択を解析（URLエンコードしたJSON文字列1個で受ける）
-        persona_models = None
-        if persona_models_json:
-            try:
-                persona_models = json.loads(persona_models_json) or None
-            except Exception as e:
-                logger.warning(f"Failed to parse persona_models_json: {e}")
-
-        facilitator_model_id = facilitator_model.strip() or None
-
-        # 参加者情報を最初に送信
-        participants_data = {
-            "type": "participants",
-            "personas": [
-                {"id": p.id, "name": p.name, "avatar_url": persona_avatar_url(p)}  # type: ignore[union-attr]
-                for p in personas
-            ],
-            "mode": mode,
-        }
-
-        async def event_generator() -> Any:
-            yield f"data: {json.dumps(participants_data, ensure_ascii=False)}\n\n"
-
-            queue: asyncio.Queue[Any] = asyncio.Queue()
-
-            def run_sync_generator() -> Any:
-                try:
-                    if mode == "agent":
-                        manager = get_agent_discussion_manager()
-                        gen = manager.run_agent_discussion_streaming(
-                            personas=personas,
-                            topic=topic,
-                            rounds=rounds,
-                            additional_instructions=additional_instructions,
-                            enable_memory=enable_memory,
-                            memory_mode=memory_mode,
-                            enable_dataset=enable_dataset,
-                            enable_kb=enable_kb,
-                            categories=categories,
-                            document_ids=doc_ids,
-                            persona_models=persona_models,
-                            facilitator_model=facilitator_model_id,
-                        )
-                    else:
-                        dm = get_discussion_manager()
-                        gen = dm.run_classic_discussion_streaming(
-                            personas=personas,
-                            topic=topic,
-                            categories=categories,
-                            document_ids=doc_ids,
-                        )
-                    for event in gen:
-                        asyncio.run_coroutine_threadsafe(queue.put(event), loop)
-                except Exception as e:
-                    logger.error("Streaming processing error", exc_info=True)
-                    message = user_message_for(
-                        e, default="議論の実行中にエラーが発生しました"
+                if mode == "agent":
+                    gen = get_agent_discussion_manager().run_agent_discussion_streaming(
+                        principal,
+                        personas,
+                        topic,
+                        rounds=rounds,
+                        additional_instructions=additional_instructions,
+                        enable_memory=enable_memory,
+                        memory_mode=memory_mode,
+                        enable_dataset=enable_dataset,
+                        enable_kb=enable_kb,
+                        categories=categories,
+                        document_ids=doc_ids,
+                        persona_models=persona_models,
+                        facilitator_model=facilitator_model_id,
                     )
-                    error_event = f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
-                    asyncio.run_coroutine_threadsafe(queue.put(error_event), loop)
-                finally:
-                    asyncio.run_coroutine_threadsafe(queue.put(None), loop)
+                else:
+                    gen = get_discussion_manager().run_classic_discussion_streaming(
+                        principal,
+                        personas,
+                        topic,
+                        categories=categories,
+                        document_ids=doc_ids,
+                    )
+                for event in gen:
+                    asyncio.run_coroutine_threadsafe(queue.put(event), loop)
+            except Exception as e:
+                logger.error("Streaming processing error", exc_info=True)
+                if isinstance(e, ParticipantNotFoundError):
+                    error_event = _sse({"type": "stopped"})
+                else:
+                    error_event = _sse_error(
+                        user_message_for(
+                            e, default="議論の実行中にエラーが発生しました"
+                        )
+                    )
+                asyncio.run_coroutine_threadsafe(queue.put(error_event), loop)
+            finally:
+                asyncio.run_coroutine_threadsafe(queue.put(None), loop)
 
-            loop = asyncio.get_event_loop()
-            executor.submit(run_sync_generator)
+        executor.submit(run_sync_generator)
 
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
-                    if event is None:
-                        break
-                    yield event
-                except asyncio.TimeoutError:
-                    yield f"data: {json.dumps({'type': 'keepalive'}, ensure_ascii=False)}\n\n"
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=15)
+                if event is None:
+                    break
+                yield event
+            except asyncio.TimeoutError:
+                yield _sse({"type": "keepalive"})
 
-        return StreamingResponse(
-            event_generator(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-    except Exception as e:
-        logger.error(f"Streaming discussion error: {e}")
-        return StreamingResponse(
-            iter(
-                [
-                    f"data: {json.dumps({'type': 'error', 'message': '議論の実行中にエラーが発生しました'}, ensure_ascii=False)}\n\n"
-                ]
-            ),
-            media_type="text/event-stream",
-        )
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/results", response_class=HTMLResponse)
 async def discussion_results_page(
     request: Request,
+    tab: Optional[str] = None,
     mode: Optional[str] = None,
     search: Optional[str] = None,
-    sort: Optional[str] = "newest",
     cursor: Optional[str] = None,
     append: bool = False,
 ) -> Any:
-    """議論結果一覧ページ（インタビューセッションを含む）"""
+    """List of discussion/interview results (per tab).
+
+    Only the list part is returned for tab switching, search, filtering, reloading (HX-Target is the list part)
+    and "show more". For members, tab=all means "my own".
+    """
+    panel_only = request.headers.get("HX-Target") == LIST_PANEL_ID or append
+    search_query = (search or "").strip()
+    current_mode = mode if mode in ("agent", "classic", "interview") else None
     try:
-        discussion_manager = get_discussion_manager()
-        search_query = (search or "").strip()
-
-        if search_query:
-            # 検索時は全件 scan フォールバック + Python フィルタ
-            discussions, _ = discussion_manager.get_discussion_history(search_all=True)
-            search_lower = search_query.lower()
-            discussions = [d for d in discussions if search_lower in d.topic.lower()]
-            # mode フィルタも Python 側で適用
-            if mode and mode in ["agent", "classic", "interview"]:
-                discussions = [d for d in discussions if d.mode == mode]
-            # ソート
-            discussions = sorted(
-                discussions,
-                key=lambda d: d.created_at or datetime.min,
-                reverse=(sort != "oldest"),
-            )[:100]
-            next_cursor_encoded: Optional[str] = None
-        else:
-            # GSI Query（mode 指定時は ModeIndex）
-            discussions, next_cursor = discussion_manager.get_discussion_history(
-                limit=21,
-                cursor=decode_cursor(cursor),
-                mode=mode if mode in ("agent", "classic", "interview") else None,
-                sort_ascending=(sort == "oldest"),
-            )
-            next_cursor_encoded = encode_cursor(next_cursor)
-
-        # 参加ペルソナ情報を取得
-        all_participant_ids = set()
-        for d in discussions:
-            if d.participants:
-                all_participant_ids.update(d.participants)
-        participant_personas = (
-            _get_participant_personas(list(all_participant_ids))
-            if all_participant_ids
-            else {}
+        listing = await _run(
+            get_discussion_manager().list_discussions,
+            _principal(request),
+            tab,
+            cursor,
+            current_mode,
+            search_query or None,
         )
-    except Exception as e:
-        logger.error(f"Failed to get discussion list: {e}")
-        discussions = []
-        participant_personas = {}
-        next_cursor_encoded = None
+        error = None
+    except CodedError as e:
+        logger.warning("Discussion list fetch error", exc_info=True)
+        listing = None
+        error = user_message_for(e, default="議論一覧の取得に失敗しました")
 
-    ctx = {
+    context = {
         "request": request,
-        "discussions": discussions,
-        "participant_personas": participant_personas,
-        "current_mode": mode,
-        "current_search": search,
-        "current_sort": sort,
-        "next_cursor": next_cursor_encoded,
+        "title": "議論結果",
+        "listing": listing,
+        "tab": tab,
+        "current_mode": current_mode,
+        "current_search": search_query,
         "is_append": append,
+        "error": error,
     }
-
-    # htmxリクエストの場合はパーシャルを返す
-    if request.headers.get("HX-Request"):
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/discussion_list.html",
-            ctx,
+    if listing is None and panel_only:
+        return mark_renderable(
+            templates.TemplateResponse(
+                request,
+                "partials/error_banner.html",
+                {"request": request, "error": error},
+                status_code=503,
+            )
         )
-
-    return templates.TemplateResponse(
-        request,
-        "discussion/results.html",
-        {**ctx, "title": "議論結果"},
-    )
+    if panel_only:
+        return templates.TemplateResponse(
+            request, "discussion/partials/discussion_list.html", context
+        )
+    return templates.TemplateResponse(request, "discussion/results.html", context)
 
 
 @router.post("/start", response_class=HTMLResponse)
@@ -508,62 +531,35 @@ async def start_discussion(
     topic: str = Form(...),
     persona_ids: List[str] = Form(...),
     mode: str = Form("traditional"),
-    rounds: int = Form(3),
+    rounds: int = Form(DEFAULT_ROUNDS),
     additional_instructions: str = Form(""),
     enable_memory: bool = Form(False),
     memory_mode: str = Form("full"),
     document_ids: Optional[List[str]] = Form(None),
 ) -> Any:
-    """議論開始処理（htmx対応）"""
+    """Discussion start handler (htmx supported)."""
+    if mode == "interview" or len(persona_ids) < 2:
+        code = (
+            ErrorCode.DISCUSSION_INTERVIEW_MODE_UNSUPPORTED
+            if mode == "interview"
+            else ErrorCode.DISCUSSION_TOO_FEW_PERSONAS
+        )
+        return mark_renderable(
+            templates.TemplateResponse(
+                request,
+                "partials/error_inline.html",
+                {
+                    "request": request,
+                    "error": user_message_for_code(code, {"min_personas": 2}),
+                },
+                status_code=400,
+            )
+        )
+    principal = _principal(request)
     try:
-        if mode == "interview":
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(
-                            ErrorCode.DISCUSSION_INTERVIEW_MODE_UNSUPPORTED
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
-
-        if len(persona_ids) < 2:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(
-                            ErrorCode.DISCUSSION_TOO_FEW_PERSONAS, {"min_personas": 2}
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
-
-        persona_manager = get_persona_manager()
-        personas_raw = [persona_manager.get_persona(pid) for pid in persona_ids]
-        personas = [p for p in personas_raw if p is not None]
-
-        if len(personas) < 2:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(
-                            ErrorCode.DISCUSSION_TOO_FEW_PERSONAS, {"min_personas": 2}
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
+        personas = await _run(
+            get_persona_manager().get_personas_for_use, principal, persona_ids
+        )
 
         form_data = await request.form()
         categories = _parse_categories_from_form(form_data)
@@ -575,15 +571,13 @@ async def start_discussion(
             else ""
         ) or None
 
-        loop = asyncio.get_event_loop()
-
         if mode == "agent":
 
             def _run_agent() -> Any:
-                manager = get_agent_discussion_manager()
-                return manager.run_agent_discussion_full(
-                    personas=personas,
-                    topic=topic,
+                return get_agent_discussion_manager().run_agent_discussion_full(
+                    principal,
+                    personas,
+                    topic,
                     rounds=rounds,
                     additional_instructions=additional_instructions,
                     enable_memory=enable_memory,
@@ -594,31 +588,36 @@ async def start_discussion(
                     facilitator_model=facilitator_model,
                 )
 
-            discussion = await loop.run_in_executor(executor, _run_agent)
+            saved = await _run(_run_agent)
         else:
 
             def _run_classic() -> Any:
-                manager = get_discussion_manager()
-                return manager.run_classic_discussion(
-                    personas=personas,
-                    topic=topic,
+                return get_discussion_manager().run_classic_discussion(
+                    principal,
+                    personas,
+                    topic,
                     categories=categories,
                     document_ids=document_ids,
                 )
 
-            discussion = await loop.run_in_executor(executor, _run_classic)
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/discussion_result.html",
-            {"request": request, "discussion": discussion},
-        )
-    except (DiscussionManagerError, AgentDiscussionManagerError) as e:
+            saved = await _run(_run_classic)
+        # The statements live outside the body, so re-read the saved discussion as the reader and show it
+        view = await _run(get_discussion_manager().get_discussion, principal, saved.id)
+    except CodedError as e:
+        if isinstance(e, ParticipantNotFoundError):
+            logger.info("Discussion not started: a participant is unreadable")
+            return _conversation_stopped(request)
         logger.error("Failed to start discussion", exc_info=True)
-        if is_correctable(e):
-            # 入力を直せば解決するエラー（トピック文字数・ペルソナ数等）は
-            # #discussion-result（フォーム自身の外側の専用領域）に表示する。
-            # フォームの入力値は破棄されない。
+        if error_kind_of(e) is ErrorKind.NOT_FOUND:
+            # Someone else's or expired material gives the same 404 toast as nonexistent
+            return toast_response(e, status_code=404)
+        if error_kind_of(e) is ErrorKind.FORBIDDEN:
+            return toast_response(e, status_code=403)
+        if is_correctable(e) and isinstance(
+            e, (DiscussionManagerError, AgentDiscussionManagerError)
+        ):
+            # Errors the user can fix by correcting input (topic length, persona count, etc.)
+            # are shown in #discussion-result (a dedicated area outside the form itself).
             return mark_renderable(
                 templates.TemplateResponse(
                     request,
@@ -632,113 +631,111 @@ async def start_discussion(
                     status_code=400,
                 )
             )
-        # 再試行で解決しうるエラーは設定フォームを消さずトーストで通知する
+        # Errors that a retry can fix are shown as a toast without clearing the settings form
         return toast_response(
             e, default="議論の開始中にエラーが発生しました", status_code=500
         )
     except Exception as e:
-        # コードを持たない未知の例外は TRANSIENT 相当。本体を置換すると入力が
-        # 失われ、かつ非2xx本文は htmx がスワップしないため、トーストで通知する。
+        # An unknown exception with no code is treated like TRANSIENT. Replacing the body would
+        # lose the input, and htmx does not swap non-2xx bodies, so notify with a toast.
         logger.error("Failed to start discussion (unclassified)", exc_info=True)
         return toast_response(
             e, default="議論の開始中にエラーが発生しました", status_code=500
         )
 
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/discussion_result.html",
+        {"request": request, "discussion": view},
+    )
+
+
+@router.get("/{discussion_id}/export")
+async def export_discussion(request: Request, discussion_id: str) -> Any:
+    """Export a discussion as Markdown (readable users only)."""
+    filename, text = await _run(
+        get_discussion_manager().export_discussion, _principal(request), discussion_id
+    )
+    return Response(
+        content=text,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": _attachment(filename)},
+    )
+
+
+@router.get("/{discussion_id}/documents/{document_id}")
+async def get_discussion_document(
+    request: Request, discussion_id: str, document_id: str
+) -> Any:
+    """One attachment of a discussion.
+
+    Served only when the discussion is readable, the attachment belongs to it, and the attachment is readable. Public mode redirects 302
+    to a signed URL; the closed network has the app stream it. If unreadable the shared exception handler answers 404 and S3 is not touched.
+    """
+    result = await _run(
+        get_discussion_manager().deliver_document,
+        _principal(request),
+        discussion_id,
+        document_id,
+    )
+    return asset_response(result)
+
 
 @router.get("/{discussion_id}", response_class=HTMLResponse)
 async def get_discussion_detail(request: Request, discussion_id: str) -> Any:
-    """議論詳細ページ（インタビューセッションを含む）"""
-    try:
-        discussion_manager = get_discussion_manager()
-        discussion = discussion_manager.get_discussion(discussion_id)
+    """Discussion detail page (including interviews). Readable users only; actions only for those who can manage."""
+    from src.managers.settings_manager import SettingsManager
 
-        if not discussion:
-            raise HTTPException(
-                status_code=404,
-                detail=user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-            )
-
-        # 参加ペルソナの詳細情報を取得
-        participant_personas = _get_participant_personas(discussion.participants)
-
-        # デフォルトカテゴリーを取得（再生成モーダル用）
-        default_categories = discussion_manager.get_default_categories()
-
-        # カスタムカテゴリーを取得（agent_configから）
-        custom_categories = None
-        if discussion.agent_config and "insight_categories" in discussion.agent_config:
-            custom_categories = discussion.agent_config["insight_categories"]
-
-        # ドキュメントの署名付きURLを生成
-        document_urls = {}
-        if discussion.documents:
-            disc_manager = get_discussion_manager()
-            document_urls = disc_manager.get_document_presigned_urls(
-                discussion.documents
-            )
-
-        # インタビューセッションの場合はタイトルを調整
-        if discussion.mode == "interview":
-            title = "インタビューセッション"
-        else:
-            title = f"議論: {discussion.topic}"
-
-        from src.managers.settings_manager import SettingsManager
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/detail.html",
-            {
-                "request": request,
-                "title": title,
-                "discussion": discussion,
-                "participant_personas": participant_personas,
-                "insights": discussion.insights,
-                "discussion_id": discussion_id,
-                "default_categories": default_categories,
-                "custom_categories": custom_categories,
-                "document_urls": document_urls,
-                "enable_data_driven_report": SettingsManager.is_data_agent_available(),
-            },
-        )
-    except HTTPException:
-        raise
+    principal = _principal(request)
+    manager = get_discussion_manager()
+    view = await _run(manager.get_discussion, principal, discussion_id)
+    # Attachments are opened through an app route (both public and closed network). The signature is not made here
+    servable = await _run(manager.servable_document_ids, principal, view)
+    document_urls = {
+        doc_id: f"/discussion/{quote(discussion_id, safe='')}/documents/"
+        f"{quote(doc_id, safe='')}"
+        for doc_id in servable
+    }
+    custom_categories = (view.agent_config or {}).get("insight_categories")
+    title = (
+        "インタビューセッション" if view.mode == "interview" else f"議論: {view.topic}"
+    )
+    return templates.TemplateResponse(
+        request,
+        "discussion/detail.html",
+        {
+            "request": request,
+            "title": title,
+            "discussion": view,
+            "manageable": view.manageable,
+            "insights": view.insights,
+            "discussion_id": discussion_id,
+            "default_categories": manager.get_default_categories(),
+            "custom_categories": custom_categories,
+            "document_urls": document_urls,
+            "enable_data_driven_report": SettingsManager.is_data_agent_available(),
+        },
+    )
 
 
 @router.post("/{discussion_id}/regenerate-insights", response_class=HTMLResponse)
 async def regenerate_insights(request: Request, discussion_id: str) -> Any:
-    """インサイト再生成エンドポイント（htmx対応）"""
+    """Insight regeneration endpoint (htmx supported, users who can manage only)."""
+    discussion_manager = get_discussion_manager()
     try:
         form_data = await request.form()
         categories = _parse_categories_from_form(form_data)
-
-        discussion_manager = get_discussion_manager()
-
-        loop = asyncio.get_event_loop()
-        new_insights = await loop.run_in_executor(
-            executor,
+        new_insights = await _run(
             discussion_manager.regenerate_insights,
+            _principal(request),
             discussion_id,
             categories,
-        )
-
-        default_categories = discussion_manager.get_default_categories()
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/insights.html",
-            {
-                "request": request,
-                "insights": new_insights,
-                "discussion_id": discussion_id,
-                "default_categories": default_categories,
-            },
         )
     except DiscussionManagerError as e:
         logger.error("Failed to regenerate insight", exc_info=True)
         if is_correctable(e):
-            # 入力を直せば解決するエラーは #insights-container（再生成フォームの
-            # 外側の専用領域）に表示する。カテゴリー入力はモーダル内の別要素で残る。
+            # Errors the user can fix by correcting input are shown in #insights-container (a dedicated area
+            # outside the regeneration form). The category input stays as a separate element in the modal.
             return mark_renderable(
                 templates.TemplateResponse(
                     request,
@@ -752,12 +749,15 @@ async def regenerate_insights(request: Request, discussion_id: str) -> Any:
                     status_code=400,
                 )
             )
-        # 再試行で解決しうるエラーはインサイト表示を消さずトーストで通知する
+        # Errors that a retry can fix are shown as a toast without clearing the insight display
         return toast_response(
             e,
             default="インサイトの再生成中にエラーが発生しました",
             status_code=500,
         )
+    except CodedError:
+        # Unreadable (404), unmanageable (403) and missing ai:execute (403) go to the shared handler
+        raise
     except Exception as e:
         logger.error("Failed to regenerate insight (unclassified)", exc_info=True)
         return toast_response(
@@ -766,94 +766,57 @@ async def regenerate_insights(request: Request, discussion_id: str) -> Any:
             status_code=500,
         )
 
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/insights.html",
+        {
+            "request": request,
+            "insights": new_insights,
+            "discussion_id": discussion_id,
+            "manageable": True,
+            "default_categories": discussion_manager.get_default_categories(),
+        },
+    )
+
 
 @router.delete("/{discussion_id}", response_class=HTMLResponse)
 async def delete_discussion(request: Request, discussion_id: str) -> Any:
-    """議論削除処理（htmx対応）"""
+    """Discussion deletion handler (htmx supported, users who can manage only)."""
     try:
-        discussion_manager = get_discussion_manager()
-        success = discussion_manager.delete_discussion(discussion_id)
-
-        if success:
-            referer = request.headers.get("hx-current-url", "")
-            if f"/discussion/{discussion_id}" in referer:
-                return HTMLResponse(
-                    content="",
-                    headers={"HX-Redirect": "/discussion/results"},
-                )
-            return templates.TemplateResponse(
-                request,
-                "partials/success.html",
-                {"request": request, "message": "議論を削除しました"},
-            )
-        else:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(
-                            ErrorCode.DISCUSSION_OPERATION_FAILED
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
+        await _run(
+            get_discussion_manager().delete_discussion,
+            _principal(request),
+            discussion_id,
+        )
     except DiscussionManagerError as e:
         logger.error("Failed to delete discussion", exc_info=True)
-        if is_correctable(e):
-            # 削除操作自体に入力欄はないため、既存の「削除失敗」分岐と同じ
-            # error_inline を返す（success 分岐と同じ2つの hx-target を想定）。
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_inline.html",
-                    {
-                        "request": request,
-                        "error": user_message_for(
-                            e, default="議論の削除に失敗しました"
-                        ),
-                    },
-                    status_code=400,
-                )
-            )
-        # 再試行で解決しうるエラーは議論一覧を消さずトーストで通知する
         return toast_response(e, default="議論の削除に失敗しました", status_code=500)
+    except CodedError:
+        raise
     except Exception as e:
         logger.error("Failed to delete discussion (unclassified)", exc_info=True)
         return toast_response(e, default="議論の削除に失敗しました", status_code=500)
 
+    referer = request.headers.get("hx-current-url", "")
+    if f"/discussion/{discussion_id}" in referer:
+        return HTMLResponse(content="", headers={"HX-Redirect": "/discussion/results"})
+    return templates.TemplateResponse(
+        request,
+        "partials/success.html",
+        {"request": request, "message": "議論を削除しました"},
+    )
+
 
 @router.get("/insights/{discussion_id}", response_class=HTMLResponse)
 async def get_discussion_insights(request: Request, discussion_id: str) -> Any:
-    """議論インサイト取得（htmx対応）"""
+    """Get discussion insights (htmx supported, readable users only)."""
     try:
-        discussion_manager = get_discussion_manager()
-        discussion = discussion_manager.get_discussion(discussion_id)
-
-        if not discussion:
-            return mark_renderable(
-                templates.TemplateResponse(
-                    request,
-                    "partials/error_banner.html",
-                    {
-                        "request": request,
-                        "error": user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-                        "back_url": "/discussion/results",
-                        "back_label": "議論一覧に戻る",
-                    },
-                    status_code=404,
-                )
-            )
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/insights.html",
-            {"request": request, "insights": discussion.insights},
+        view = await _run(
+            get_discussion_manager().get_discussion, _principal(request), discussion_id
         )
-    except Exception as e:
-        logger.error(f"Failed to get insight: {e}")
+    except CodedError as e:
+        logger.info("Discussion insights not shown", exc_info=True)
+        status = 404 if error_kind_of(e) is ErrorKind.NOT_FOUND else 503
         return mark_renderable(
             templates.TemplateResponse(
                 request,
@@ -863,124 +826,142 @@ async def get_discussion_insights(request: Request, discussion_id: str) -> Any:
                     "error": user_message_for(
                         e, default="インサイトの取得に失敗しました"
                     ),
+                    "back_url": "/discussion/results",
+                    "back_label": "議論一覧に戻る",
                 },
-                status_code=500,
+                status_code=status,
             )
         )
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/insights.html",
+        {
+            "request": request,
+            "insights": view.insights,
+            "discussion_id": discussion_id,
+            "manageable": view.manageable,
+        },
+    )
 
 
 # =============================================================================
-# レポート関連エンドポイント
+# Report endpoints
 # =============================================================================
 
 
-@router.get("/{discussion_id}/report/generate")
+def _data_agent_refusal(
+    report_manager: ReportManager, principal: Principal
+) -> StreamingResponse | None:
+    """One ``error`` event when the data agent may not be used.
+
+    Checked before the stream starts, so the agent is never called; ``None``
+    lets the request go on.
+    """
+    try:
+        report_manager.ensure_data_agent_allowed(principal)
+    except CodedError as e:
+        logger.info("Data-driven report refused: %s", error_kind_of(e).value)
+        return StreamingResponse(
+            iter([_sse_error(user_message_for(e))]), media_type="text/event-stream"
+        )
+    return None
+
+
+def _agent_event_sse(evt: dict[str, Any]) -> str | None:
+    """One event of the data-driven report agent as SSE (``None`` to skip)."""
+    evt_type = evt.get("type", "")
+    content = evt.get("content", "")
+    if evt_type == "tool_call":
+        return _sse(
+            {"type": "tool_call", "content": content, "detail": evt.get("detail", "")},
+            event="thinking",
+        )
+    if evt_type == "tool_result" and content:
+        return _sse({"type": "tool_result", "content": content}, event="thinking")
+    if evt_type == "csv_url" and evt.get("url"):
+        return _sse({"type": "csv_url", "url": evt.get("url", "")})
+    if evt_type in ("thinking", "result") and content:
+        return _sse({"type": "chunk", "content": content})
+    if evt_type == "error":
+        return _sse_error(content)
+    return None
+
+
+def _stream_agent_events(run: Callable[[Any], None], default: str) -> Any:
+    """Run ``run(event_queue)`` in the pool and relay its events as SSE."""
+    eq: queue_mod.Queue = queue_mod.Queue()
+    future = executor.submit(run, eq)
+    while True:
+        try:
+            evt = eq.get(timeout=0.3)
+        except queue_mod.Empty:
+            if future.done():
+                break
+            yield _sse({"type": "keepalive"})
+            continue
+        if evt.get("type") == "_done":
+            break
+        sse = _agent_event_sse(evt)
+        if sse is not None:
+            yield sse
+            if evt.get("type") == "error":
+                return
+    exc = future.exception() if future.done() else None
+    if exc is not None:
+        # Exceptions with a known kind, such as over capacity, return the catalog wording. Diagnostics go only to the log
+        logger.error("Failed to generate report", exc_info=exc)
+        yield _sse_error(user_message_for(exc, default=default))
+        return
+    yield _sse({"type": "done"})
+
+
+# This runs the AI and saves, so starting is a POST that goes through the CSRF check
+@router.post("/{discussion_id}/report/generate")
 async def generate_report_stream(
     request: Request,
     discussion_id: str,
-    template_type: str = "summary",
-    custom_prompt: Optional[str] = None,
+    template_type: str = Form("summary"),
+    custom_prompt: Optional[str] = Form(None),
 ) -> Any:
-    """レポートをSSEストリーミングで生成する"""
-    if template_type not in ("summary", "review", "custom", "data_driven"):
-
-        def error_gen() -> Any:
-            yield f"data: {json.dumps({'type': 'error', 'message': '無効なテンプレート種別です'}, ensure_ascii=False)}\n\n"
-
-        return StreamingResponse(error_gen(), media_type="text/event-stream")
+    """Generate a report with SSE streaming (readable users)."""
+    principal = _principal(request)
+    if template_type not in REPORT_TEMPLATE_TYPES:
+        return StreamingResponse(
+            iter([_sse_error("無効なテンプレート種別です")]),
+            media_type="text/event-stream",
+        )
+    report_manager = get_report_manager()
+    if template_type == "data_driven":
+        refusal = _data_agent_refusal(report_manager, principal)
+        if refusal is not None:
+            return refusal
 
     def stream_generator() -> Any:
+        default = "レポートの生成に失敗しました"
         try:
-            report_manager = get_report_manager()
-
             if template_type == "data_driven":
-                import queue as queue_mod
 
-                eq: queue_mod.Queue = queue_mod.Queue()
-
-                def _run() -> None:
+                def run(eq: Any) -> None:
                     for _ in report_manager.generate_report_streaming(
-                        discussion_id=discussion_id,
-                        template_type=template_type,
-                        custom_prompt=custom_prompt or None,
-                        event_queue=eq,
+                        principal,
+                        discussion_id,
+                        template_type,
+                        custom_prompt or None,
+                        eq,
                     ):
                         pass
 
-                future = executor.submit(_run)
-                full_content = ""
-
-                while True:
-                    try:
-                        evt = eq.get(timeout=0.3)
-                    except queue_mod.Empty:
-                        if future.done():
-                            break
-                        yield f"data: {json.dumps({'type': 'keepalive'}, ensure_ascii=False)}\n\n"
-                        continue
-
-                    evt_type = evt.get("type", "")
-                    content = evt.get("content", "")
-
-                    if evt_type == "_done":
-                        break
-                    elif evt_type == "session_id":
-                        yield f"data: {json.dumps({'type': 'session_id', 'session_id': evt.get('session_id', '')}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "tool_call":
-                        yield f"event: thinking\ndata: {json.dumps({'type': 'tool_call', 'content': content, 'detail': evt.get('detail', '')}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "tool_result" and content:
-                        yield f"event: thinking\ndata: {json.dumps({'type': 'tool_result', 'content': content}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "csv_url":
-                        url = evt.get("url", "")
-                        if url:
-                            yield f"data: {json.dumps({'type': 'csv_url', 'url': url}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "thinking" and content:
-                        full_content += content
-                        yield f"data: {json.dumps({'type': 'chunk', 'content': content}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "result":
-                        full_content = content
-                        yield f"data: {json.dumps({'type': 'chunk', 'content': content}, ensure_ascii=False)}\n\n"
-                    elif evt_type == "error":
-                        yield f"data: {json.dumps({'type': 'error', 'message': content}, ensure_ascii=False)}\n\n"
-                        return
-
-                if future.done() and future.exception():
-                    # 容量超過など種別が判る例外はカタログの文言を返す。
-                    # 診断情報は exc_info でログにのみ残す。
-                    exc = future.exception()
-                    logger.error("Failed to generate report", exc_info=exc)
-                    message = user_message_for(
-                        exc, default="レポートの生成に失敗しました"
-                    )
-                    yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
-                    return
-
-                yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
+                yield from _stream_agent_events(run, default)
                 return
 
             for chunk in report_manager.generate_report_streaming(
-                discussion_id=discussion_id,
-                template_type=template_type,
-                custom_prompt=custom_prompt or None,
+                principal, discussion_id, template_type, custom_prompt or None
             ):
-                data = json.dumps(
-                    {"type": "chunk", "content": chunk}, ensure_ascii=False
-                )
-                yield f"data: {data}\n\n"
-
-            yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
+                yield _sse({"type": "chunk", "content": chunk})
+            yield _sse({"type": "done"})
         except Exception as e:
             logger.error("Failed to generate report", exc_info=True)
-            data = json.dumps(
-                {
-                    "type": "error",
-                    "message": user_message_for(
-                        e, default="レポートの生成に失敗しました"
-                    ),
-                },
-                ensure_ascii=False,
-            )
-            yield f"data: {data}\n\n"
+            yield _sse_error(user_message_for(e, default=default))
 
     return StreamingResponse(
         stream_generator(),
@@ -995,80 +976,26 @@ async def generate_followup_report_stream(
     discussion_id: str,
     followup_prompt: str = Form(...),
     previous_report: str = Form(...),
-    session_id: Optional[str] = Form(None),
 ) -> Any:
-    """フォローアップ分析をPOST SSEストリーミングで生成する"""
+    """Generate a follow-up analysis with POST SSE streaming.
 
-    def stream_generator() -> Any:
-        try:
-            report_manager = get_report_manager()
-            import queue as queue_mod
+    The short-term memory session is decided by the server from the pair of discussion and user (the
+    session ID sent from the screen is not used).
+    """
+    principal = _principal(request)
+    report_manager = get_report_manager()
+    refusal = _data_agent_refusal(report_manager, principal)
+    if refusal is not None:
+        return refusal
 
-            eq: queue_mod.Queue = queue_mod.Queue()
-
-            def _run() -> None:
-                for _ in report_manager.generate_followup_report_streaming(
-                    discussion_id=discussion_id,
-                    followup_prompt=followup_prompt,
-                    previous_report=previous_report,
-                    event_queue=eq,
-                    session_id=session_id or None,
-                ):
-                    pass
-
-            future = executor.submit(_run)
-
-            while True:
-                try:
-                    evt = eq.get(timeout=0.3)
-                except queue_mod.Empty:
-                    if future.done():
-                        break
-                    yield f"data: {json.dumps({'type': 'keepalive'}, ensure_ascii=False)}\n\n"
-                    continue
-
-                evt_type = evt.get("type", "")
-                content = evt.get("content", "")
-
-                if evt_type == "_done":
-                    break
-                elif evt_type == "session_id":
-                    yield f"data: {json.dumps({'type': 'session_id', 'session_id': evt.get('session_id', '')}, ensure_ascii=False)}\n\n"
-                elif evt_type == "tool_call":
-                    yield f"event: thinking\ndata: {json.dumps({'type': 'tool_call', 'content': content, 'detail': evt.get('detail', '')}, ensure_ascii=False)}\n\n"
-                elif evt_type == "tool_result" and content:
-                    yield f"event: thinking\ndata: {json.dumps({'type': 'tool_result', 'content': content}, ensure_ascii=False)}\n\n"
-                elif evt_type == "csv_url":
-                    url = evt.get("url", "")
-                    if url:
-                        yield f"data: {json.dumps({'type': 'csv_url', 'url': url}, ensure_ascii=False)}\n\n"
-                elif evt_type == "thinking" and content:
-                    yield f"data: {json.dumps({'type': 'chunk', 'content': content}, ensure_ascii=False)}\n\n"
-                elif evt_type == "result":
-                    yield f"data: {json.dumps({'type': 'chunk', 'content': content}, ensure_ascii=False)}\n\n"
-                elif evt_type == "error":
-                    yield f"data: {json.dumps({'type': 'error', 'message': content}, ensure_ascii=False)}\n\n"
-                    return
-
-            if future.done() and future.exception():
-                exc = future.exception()
-                logger.error("Failed to generate follow-up report", exc_info=exc)
-                message = user_message_for(
-                    exc, default="フォローアップ分析の生成に失敗しました"
-                )
-                yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
-                return
-
-            yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
-        except Exception as e:
-            logger.error("Failed to generate follow-up report", exc_info=True)
-            message = user_message_for(
-                e, default="フォローアップ分析の生成に失敗しました"
-            )
-            yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
+    def run(eq: Any) -> None:
+        for _ in report_manager.generate_followup_report_streaming(
+            principal, discussion_id, followup_prompt, previous_report, eq
+        ):
+            pass
 
     return StreamingResponse(
-        stream_generator(),
+        _stream_agent_events(run, "フォローアップ分析の生成に失敗しました"),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -1078,65 +1005,80 @@ async def generate_followup_report_stream(
 async def save_report(
     request: Request,
     discussion_id: str,
-    report_id: str = Form(...),
     template_type: str = Form(...),
     content: str = Form(...),
     custom_prompt: Optional[str] = Form(None),
 ) -> Any:
-    """プレビュー済みレポートをDBに保存する"""
+    """Save a previewed report (users who can manage; the ID is assigned by the server)."""
+    from src.managers.settings_manager import SettingsManager
+
+    principal = _principal(request)
+    report_manager = get_report_manager()
     try:
-        from src.models.discussion_report import DiscussionReport
-
-        report = DiscussionReport(
-            id=report_id,
-            template_type=template_type,
-            content=content,
-            created_at=datetime.now(),
-            custom_prompt=custom_prompt or None,
+        await _run(
+            report_manager.save_report,
+            principal,
+            discussion_id,
+            template_type,
+            content,
+            custom_prompt or None,
         )
-
-        report_manager = get_report_manager()
-        report_manager.save_report(discussion_id=discussion_id, report=report)
-
-        # 保存後、reportsセクション全体を再描画
-        from src.managers.settings_manager import SettingsManager
-
-        discussion = report_manager.get_discussion(discussion_id)
-        response = templates.TemplateResponse(
-            request,
-            "discussion/partials/reports.html",
-            {
-                "request": request,
-                "discussion": discussion,
-                "discussion_id": discussion_id,
-                "enable_data_driven_report": SettingsManager.is_data_agent_available(),
-            },
+        view = await _run(report_manager.get_discussion, principal, discussion_id)
+    except CodedError as e:
+        if error_kind_of(e) in (ErrorKind.NOT_FOUND, ErrorKind.FORBIDDEN):
+            raise
+        logger.warning("Failed to save report", exc_info=True)
+        message = user_message_for(e, default="レポートの保存に失敗しました")
+        return _report_preview(
+            request, discussion_id, template_type, content, custom_prompt, message
         )
-        response.headers["HX-Retarget"] = "#reports-container"
-        return response
     except Exception as e:
         logger.error("Failed to save report", exc_info=True)
-        from src.models.discussion_report import DiscussionReport as DR
+        message = user_message_for(e, default="レポートの保存に失敗しました")
+        return _report_preview(
+            request, discussion_id, template_type, content, custom_prompt, message
+        )
 
-        report = DR(
-            id=report_id,
-            template_type=template_type,
-            content=content,
-            created_at=datetime.now(),
-            custom_prompt=custom_prompt or None,
-        )
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/report_preview.html",
-            {
-                "request": request,
-                "report": report,
-                "discussion_id": discussion_id,
-                "save_error": user_message_for(
-                    e, default="レポートの保存に失敗しました"
-                ),
-            },
-        )
+    response = templates.TemplateResponse(
+        request,
+        "discussion/partials/reports.html",
+        {
+            "request": request,
+            "discussion": view,
+            "discussion_id": discussion_id,
+            "manageable": view.manageable,
+            "enable_data_driven_report": SettingsManager.is_data_agent_available(),
+        },
+    )
+    response.headers["HX-Retarget"] = "#reports-container"
+    return response
+
+
+def _report_preview(
+    request: Request,
+    discussion_id: str,
+    template_type: str,
+    content: str,
+    custom_prompt: Optional[str],
+    save_error: str,
+) -> Response:
+    """The unsaved report again, with why it was not saved (the input is kept)."""
+    preview = DiscussionReport.create_new(
+        discussion_id,
+        template_type if template_type in REPORT_TEMPLATE_TYPES else "custom",
+        content,
+        custom_prompt or None,
+    )
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/report_preview.html",
+        {
+            "request": request,
+            "report": preview,
+            "discussion_id": discussion_id,
+            "save_error": save_error,
+        },
+    )
 
 
 @router.post("/{discussion_id}/report/{report_id}/update-content")
@@ -1146,24 +1088,34 @@ async def update_report_content(
     report_id: str,
     content: str = Form(...),
 ) -> Any:
-    """レポート内容を更新する"""
+    """Update report content (users who can manage only)."""
+    from markupsafe import escape
+
     try:
-        report_manager = get_report_manager()
-        report_manager.update_report_content(
-            discussion_id=discussion_id,
-            report_id=report_id,
-            content=content,
+        await _run(
+            get_report_manager().update_report_content,
+            _principal(request),
+            discussion_id,
+            report_id,
+            content,
         )
-        return HTMLResponse(
-            '<div class="text-sm text-green-700 bg-green-50 border border-green-200 rounded p-2 mt-2">レポートを更新しました</div>'
-        )
-    except Exception as e:
-        logger.error(f"Failed to update report: {e}")
+    except CodedError as e:
+        if error_kind_of(e) in (ErrorKind.NOT_FOUND, ErrorKind.FORBIDDEN):
+            raise
+        logger.warning("Failed to update report", exc_info=True)
+        # Failures a retry fixes get a toast (the screen is not rewritten). Fixable failures are marked and the body is shown
+        if not is_correctable(e):
+            return toast_response(e)
         message = user_message_for(e, default="更新に失敗しました")
-        return HTMLResponse(
-            f'<div class="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2 mt-2">{message}</div>',
-            status_code=400,
+        return mark_renderable(
+            HTMLResponse(
+                f'<div class="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2 mt-2">{escape(message)}</div>',
+                status_code=400,
+            )
         )
+    return HTMLResponse(
+        '<div class="text-sm text-green-700 bg-green-50 border border-green-200 rounded p-2 mt-2">レポートを更新しました</div>'
+    )
 
 
 @router.get("/{discussion_id}/report/{report_id}")
@@ -1172,84 +1124,43 @@ async def get_report(
     discussion_id: str,
     report_id: str,
 ) -> Any:
-    """レポート内容を取得する"""
-    try:
-        report_manager = get_report_manager()
-        discussion = report_manager.get_discussion(discussion_id)
-        if not discussion:
-            return HTMLResponse(
-                content=user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-                status_code=404,
-            )
-
-        report = next((r for r in discussion.reports if r.id == report_id), None)
-        if not report:
-            return HTMLResponse(
-                content=user_message_for_code(ErrorCode.REPORT_NOT_FOUND),
-                status_code=404,
-            )
-
-        return templates.TemplateResponse(
-            request,
-            "discussion/partials/report_content.html",
-            {"request": request, "report": report, "discussion_id": discussion_id},
-        )
-    except Exception as e:
-        logger.error(f"Failed to get report: {e}")
-        return HTMLResponse(
-            content=user_message_for(e, default="レポートの取得に失敗しました"),
-            status_code=500,
-        )
+    """Get report content (readable users only)."""
+    principal = _principal(request)
+    report_manager = get_report_manager()
+    report = await _run(report_manager.get_report, principal, discussion_id, report_id)
+    manageable = await _run(report_manager.can_manage, principal, discussion_id)
+    return templates.TemplateResponse(
+        request,
+        "discussion/partials/report_content.html",
+        {
+            "request": request,
+            "report": report,
+            "discussion_id": discussion_id,
+            "manageable": manageable,
+        },
+    )
 
 
 @router.get("/{discussion_id}/report/{report_id}/export")
 async def export_report(
+    request: Request,
     discussion_id: str,
     report_id: str,
     format: str = "md",
 ) -> Any:
-    """レポートをファイルエクスポートする"""
-    try:
-        report_manager = get_report_manager()
-        discussion = report_manager.get_discussion(discussion_id)
-        if not discussion:
-            return HTMLResponse(
-                content=user_message_for_code(ErrorCode.DISCUSSION_NOT_FOUND),
-                status_code=404,
-            )
-
-        report = next((r for r in discussion.reports if r.id == report_id), None)
-        if not report:
-            return HTMLResponse(
-                content=user_message_for_code(ErrorCode.REPORT_NOT_FOUND),
-                status_code=404,
-            )
-
-        content = report.content
-        if format == "txt":
-            # Markdown記法を除去
-            import re
-
-            content = re.sub(r"#{1,6}\s*", "", content)
-            content = re.sub(r"\*{1,2}(.*?)\*{1,2}", r"\1", content)
-            content = re.sub(r"_{1,2}(.*?)_{1,2}", r"\1", content)
-
-        timestamp = report.created_at.strftime("%Y%m%d_%H%M%S")
-        filename = f"report_{report.template_type}_{timestamp}.{format}"
-
-        from fastapi.responses import Response
-
-        return Response(
-            content=content,
-            media_type="text/plain; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-        )
-    except Exception as e:
-        logger.error(f"Failed to export report: {e}")
-        return HTMLResponse(
-            content=user_message_for(e, default="エクスポートに失敗しました"),
-            status_code=500,
-        )
+    """Export a report as a file (readable users only)."""
+    filename, content = await _run(
+        get_report_manager().export_report,
+        _principal(request),
+        discussion_id,
+        report_id,
+        format,
+    )
+    return Response(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": _attachment(filename)},
+    )
 
 
 @router.delete("/{discussion_id}/report/{report_id}")
@@ -1258,20 +1169,28 @@ async def delete_report(
     discussion_id: str,
     report_id: str,
 ) -> Any:
-    """レポートを削除する"""
-    try:
-        report_manager = get_report_manager()
-        report_manager.delete_report(
-            discussion_id=discussion_id,
-            report_id=report_id,
-        )
-        return HTMLResponse(content="<div>レポートを削除しました</div>")
-    except Exception as e:
-        logger.error("Failed to delete report", exc_info=True)
-        from markupsafe import escape
+    """Delete a report (users who can manage only)."""
+    from markupsafe import escape
 
-        message = user_message_for(e, default="レポートの削除に失敗しました")
-        return HTMLResponse(
-            content=f"<div class='text-red-600'>{escape(message)}</div>",
-            status_code=400,
+    try:
+        await _run(
+            get_report_manager().delete_report,
+            _principal(request),
+            discussion_id,
+            report_id,
         )
+    except CodedError as e:
+        if error_kind_of(e) in (ErrorKind.NOT_FOUND, ErrorKind.FORBIDDEN):
+            raise
+        logger.error("Failed to delete report", exc_info=True)
+        # Failures a retry fixes get a toast (the row is not removed). Fixable failures are marked and the body is shown
+        if not is_correctable(e):
+            return toast_response(e)
+        message = user_message_for(e, default="レポートの削除に失敗しました")
+        return mark_renderable(
+            HTMLResponse(
+                content=f"<div class='text-red-600'>{escape(message)}</div>",
+                status_code=400,
+            )
+        )
+    return HTMLResponse(content="<div>レポートを削除しました</div>")

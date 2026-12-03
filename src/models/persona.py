@@ -33,6 +33,10 @@ class Persona:
     generation_log: list[dict[str, str]] | None = field(default=None)
     generation_context: dict[str, Any] | None = field(default=None)
     avatar_path: str | None = field(default=None)
+    # Owner and shares. Held read-only and not part of edit writes.
+    # owner_sub is the saver; shared_group_ids is written only by ResourceSharing.
+    owner_sub: str | None = field(default=None)
+    shared_group_ids: frozenset[str] = field(default_factory=frozenset)
 
     @classmethod
     def create_new(
@@ -87,17 +91,17 @@ class Persona:
         """
         Update persona fields and return a new instance with updated timestamp.
 
-        gender/country/city は3値のセマンティクスを持つ:
-        - None: 変更なし（既存値を保持）
-        - 空文字列 "": 値をクリアして None にする
-        - それ以外の文字列: その値に更新
-        これにより編集画面から属性を未設定に戻せる。
+        gender/country/city have three-valued semantics:
+        - None: no change (keep the existing value)
+        - empty string "": clear the value to None
+        - any other string: update to that value
+        This lets the edit screen reset an attribute to unset.
         """
 
         def _resolve_clearable(
             new_value: str | None, current: str | None
         ) -> str | None:
-            """None=変更なし、空文字=クリア、それ以外=更新。"""
+            """None = no change, empty string = clear, anything else = update."""
             if new_value is None:
                 return current
             stripped = new_value.strip()
@@ -121,7 +125,13 @@ class Persona:
             generation_log=self.generation_log,
             generation_context=self.generation_context,
             avatar_path=self.avatar_path,
+            owner_sub=self.owner_sub,
+            shared_group_ids=self.shared_group_ids,
         )
+
+    def owned_by(self, owner_sub: str) -> "Persona":
+        """Return a new instance owned by ``owner_sub``."""
+        return replace(self, owner_sub=owner_sub)
 
     def with_avatar(self, avatar_path: str | None) -> "Persona":
         """
@@ -146,12 +156,18 @@ class Persona:
             "generation_log",
             "generation_context",
             "avatar_path",
+            "owner_sub",
         ):
             if data.get(key) is None:
                 data.pop(key, None)
         # Omit empty tags list as well
         if not data.get("tags"):
             data.pop("tags", None)
+        # An empty share set is not stored; a set becomes a sorted list
+        if self.shared_group_ids:
+            data["shared_group_ids"] = sorted(self.shared_group_ids)
+        else:
+            data.pop("shared_group_ids", None)
         return data
 
     @classmethod
@@ -162,4 +178,5 @@ class Persona:
         parsed = {**data}
         parsed["created_at"] = datetime.fromisoformat(parsed["created_at"])
         parsed["updated_at"] = datetime.fromisoformat(parsed["updated_at"])
+        parsed["shared_group_ids"] = frozenset(parsed.get("shared_group_ids") or ())
         return cls(**parsed)

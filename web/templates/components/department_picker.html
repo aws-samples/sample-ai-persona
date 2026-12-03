@@ -1,0 +1,85 @@
+{#
+  Department picker. Selects multiple departments for the share target or the usage scope.
+  The three-state toggle for intermediate departments (indeterminate), the {name}_unchanged hidden inputs, the warning for groups that will be removed, the confirmation when removing everything, and enabling/disabling the save button are handled by DepartmentPicker in app.js.
+  Semantics of the values (see ResourceSharing): {name} is shared, {name}_unchanged keeps each target as it is, {name}_initial is the set of departments that were selected or intermediate when the dialog opened. Only departments that were shared or intermediate at open time and that the user then removed are removed ({name}_initial - {name} - {name}_unchanged). Departments that were unselected at open time are never removed, which protects departments someone else added after the dialog opened.
+
+  Arguments (defaults are given so mode works as a Jinja macro argument):
+    name      ... name of the submitted field
+    choices   ... selectable groups (Department from src/models/authz.py; reads group_id and display_name). Members see only their own departments, admins see all
+    selected  ... current setting when opened for a single target (set of group_id)
+    mixed     ... when opened for multiple targets, {group_id: (shared count, target count)}
+    mode      ... "share" (share target) / "scope" (usage scope)
+    id_prefix ... prefix for element ids inside this component; defaults to name. Pass a different value when placing two components with the same name on one page, so ids do not collide
+    vanished  ... group_ids of departments that no longer exist but are still shared (admin only). Shown last under vanished_label, starting from the current state (selected or intermediate)
+    vanished_label ... display name for vanished departments
+    legend_text ... override for the legend (defaults to a value derived from mode; the advanced-generation settings use "allowed groups")
+#}
+{#- free: a section that holds values other than departments (the advanced-generation settings). Stops DepartmentPicker from managing the save button state and the confirmation when removing everything. -#}
+{% macro department_picker(name, choices, selected, mixed=None, mode="share", id_prefix=None, vanished=None, vanished_label="（存在しないグループ）", free=False, legend_text=None) -%}
+{%- set prefix = id_prefix or name -%}
+{%- set legend = legend_text or ("利用できるグループ（複数選択可）" if mode == "scope" else "共有するグループ（複数選択可）") -%}
+{#- Number of targets (1 when opened for a single target). Used by app.js to decide whether the confirmation for removing everything is needed. -#}
+{%- set ns = namespace(targets=1) -%}
+{%- if mixed %}{% for counts in mixed.values() %}{% if counts[1] > ns.targets %}{% set ns.targets = counts[1] %}{% endif %}{% endfor %}{% endif -%}
+{%- set options = choices | list -%}
+{%- for group_id in (vanished or []) %}{% set _ = options.append({"group_id": group_id, "display_name": vanished_label}) %}{% endfor -%}
+<fieldset data-department-picker data-name="{{ name }}" data-mode="{{ mode }}" data-target-count="{{ ns.targets }}"{% if free %} data-department-free{% endif %}
+          data-testid="department-picker">
+    <legend class="text-sm font-medium text-gray-700 mb-2">{{ legend }}</legend>
+    {%- if not options %}
+    <p data-department-empty class="text-sm text-gray-700">
+        選べるグループがありません。所属しているグループが登録されていないため、{{ "利用範囲" if mode == "scope" else "共有先" }}を設定できません。
+    </p>
+    {%- else %}
+    <div data-department-options class="grid gap-2 {{ 'sm:grid-cols-2' if options | length > 8 else 'grid-cols-1' }}">
+        {%- for department in options %}
+        {%- set group_id = department.group_id %}
+        {%- set counts = mixed.get(group_id) if mixed else none %}
+        {%- if counts %}
+            {%- set state = "checked" if counts[0] >= counts[1] else ("unchecked" if counts[0] <= 0 else "mixed") %}
+            {%- set shared_count = counts[0] %}
+        {%- elif group_id in selected %}
+            {%- set state = "checked" %}
+            {%- set shared_count = 1 %}
+        {%- else %}
+            {%- set state = "unchecked" %}
+            {%- set shared_count = 0 %}
+        {%- endif %}
+        {%- set note_id = prefix ~ "-" ~ group_id ~ "-mixed" %}
+        <label class="flex items-center gap-2 text-sm text-gray-700">
+            <input type="checkbox" name="{{ name }}" value="{{ group_id }}"
+                   data-department-option data-initial="{{ state }}" data-shared-count="{{ shared_count }}"
+                   data-department-name="{{ department.display_name }}" data-testid="department-option"
+                   {%- if group_id in (vanished or []) %} data-department-vanished{% endif %}
+                   {%- if state == "checked" %} checked{% endif %}
+                   {%- if state == "mixed" %} aria-describedby="{{ note_id }}"{% endif %}
+                   class="rounded border-gray-300">
+            <span>{{ department.display_name }}</span>
+            {%- if state == "mixed" %}
+            <span id="{{ note_id }}" class="text-xs text-gray-600">{{ counts[1] }} 件中 {{ counts[0] }} 件で共有中</span>
+            {%- endif %}
+            {%- if state != "unchecked" %}
+            {#- Departments that were selected or intermediate when opened. Departments to remove are chosen only from this set. #}
+            <input type="hidden" name="{{ name }}_initial" value="{{ group_id }}" data-department-initial>
+            {%- endif %}
+        </label>
+        {%- endfor %}
+    </div>
+    {%- endif %}
+    {# Groups (and count) that will be removed on save. Rendered from page load; only its text is swapped when it changes. #}
+    <p id="{{ prefix }}-removing" data-department-removing role="status" aria-live="polite" class="mt-2 text-sm text-yellow-800"></p>
+    {# Confirmation shown when saving would remove a target from all selectable groups. Default focus is "Back". #}
+    <div data-department-confirm hidden role="group" aria-labelledby="{{ prefix }}-confirm-text"
+         class="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded-md">
+        <p id="{{ prefix }}-confirm-text" class="text-sm text-yellow-900">
+            保存すると、選べるグループのどれにも{{ "利用範囲が設定されない" if mode == "scope" else "共有されない" }}ものができます。このまま保存しますか？
+        </p>
+        <div class="mt-2 flex gap-2">
+            <button type="button" data-department-confirm-back data-testid="department-confirm-back"
+                    class="px-3 py-1.5 text-sm text-gray-700 bg-white border border-gray-300 rounded-md">戻る</button>
+            <button type="button" data-department-confirm-ok data-testid="department-confirm-ok"
+                    class="px-3 py-1.5 text-sm text-white bg-blue-600 rounded-md">このまま保存</button>
+        </div>
+    </div>
+</fieldset>
+{%- endmacro %}

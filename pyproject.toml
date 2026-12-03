@@ -1,6 +1,6 @@
 [project]
 name = "ai-persona-system"
-version = "0.19.1"
+version = "1.0.0"
 description = "AIペルソナシステム - インタビューからペルソナを生成し、議論を通じてインサイトを生成"
 authors = [
     {name = "AI Persona Team"}
@@ -11,21 +11,24 @@ dependencies = [
     "boto3>=1.34.0",
     "botocore>=1.34.0",
     "python-dotenv>=1.2.2",
-    "strands-agents[openai]>=1.52.0",
+    "strands-agents[openai]>=1.62.0",
     "fastapi>=0.137.1",
     "uvicorn[standard]>=0.27.0",
     "jinja2>=3.1.0",
     "python-multipart>=0.0.31",
-    "bedrock-agentcore>=1.18.1",
+    "bedrock-agentcore>=1.25.1",
     "markitdown[pdf,docx,pptx,xlsx]>=0.1.4",
     "cachetools>=5.3.0",
     "datasets>=3.0.0",
     "duckdb>=1.1.0",
     "polars>=1.0.0",
-    "markdown>=3.5.0",
     "nh3>=0.2.0",
     "Pillow>=13.0.0",
     "pycountry>=24.0.0",
+    "authlib>=1.9.1",
+    "itsdangerous>=2.2.0",
+    "httpx2>=2.16.0",
+    "markdown-it-py[linkify]>=4.0.0,<5",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +42,8 @@ dev = [
     "moto[dynamodb,s3]>=5.0.0",
     "hypothesis>=6.0.0",
     "pytest-playwright>=0.9.0",
+    "axe-playwright-python>=0.1.8",
+    "scikit-learn>=1.5,<2",
 ]
 
 [build-system]

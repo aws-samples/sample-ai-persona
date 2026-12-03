@@ -1,12 +1,13 @@
-"""アンケート機能に関するプロンプト定数・ヘルパー関数"""
+"""Prompt constants and helper functions for the survey feature."""
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
-from ..models.survey_template import SurveyTemplate
+from ..models.survey import MIN_SURVEY_PERSONAS
+from ..models.survey_template import Question, SurveyTemplate
 
 # ---------------------------------------------------------------------------
-# ペルソナ属性カラム定義（プロンプト構築で参照）
+# Persona attribute column definitions (used when building prompts)
 # ---------------------------------------------------------------------------
 
 PERSONA_ATTRIBUTE_COLUMNS: List[str] = [
@@ -29,7 +30,7 @@ PERSONA_PROFILE_COLUMNS: List[str] = [
 ]
 
 # ---------------------------------------------------------------------------
-# AI設問生成（ヒアリング + ドラフト生成）
+# AI question generation (interview + draft generation)
 # ---------------------------------------------------------------------------
 
 SURVEY_CHAT_SYSTEM_PROMPT = (
@@ -73,7 +74,7 @@ SURVEY_DRAFT_SYSTEM_PROMPT = (
 )
 
 # ---------------------------------------------------------------------------
-# DWH連携
+# DWH integration
 # ---------------------------------------------------------------------------
 
 DWH_SEGMENT_SYSTEM_PROMPT = (
@@ -95,10 +96,10 @@ DWH_SEGMENT_SYSTEM_PROMPT = (
     "3. ユーザー条件に合致する顧客を特定し、関連テーブルをJOINして集計カラムを付与する\n"
     "4. 結果を「CSVで出力してください」と ask_data_agent に依頼する\n"
     "5. 1顧客1行になるようにする（重複がある場合は集計やDISTINCTで解消）\n"
-    "6. 抽出件数が100件未満の場合は条件を緩和して再試行する\n"
+    f"6. 抽出件数が{MIN_SURVEY_PERSONAS}件未満の場合は条件を緩和して再試行する\n"
     "7. 10,000件を超える場合はサンプリングまたは条件を絞るよう調整する\n\n"
     "# 制約\n"
-    "- 最小100行、最大10,000行\n"
+    f"- 最小{MIN_SURVEY_PERSONAS}行、最大10,000行\n"
     "- 必ず1顧客1行（GROUP BY customer_id 等で集約）\n"
     "- 顧客を一意に識別できるID列を必ず含めること\n"
     "- ask_data_agent に「CSVで出力してください」と依頼してCSV URLを取得すること\n\n"
@@ -110,7 +111,7 @@ DWH_SEGMENT_SYSTEM_PROMPT = (
 )
 
 # ---------------------------------------------------------------------------
-# インサイトレポート生成
+# Insight report generation
 # ---------------------------------------------------------------------------
 
 INSIGHT_REPORT_SYSTEM_PROMPT = (
@@ -135,7 +136,7 @@ INSIGHT_REPORT_PROMPT_TEMPLATE = (
 )
 
 # ---------------------------------------------------------------------------
-# データセット管理
+# Dataset management
 # ---------------------------------------------------------------------------
 
 COLUMN_MAPPING_PROMPT_TEMPLATE = (
@@ -145,7 +146,7 @@ COLUMN_MAPPING_PROMPT_TEMPLATE = (
     "## 目的\n"
     "extra_columnsは「AIがこの人になりきってアンケートに回答する際に、回答内容に影響を与える情報」だけを選ぶこと。\n\n"
     "## ルール\n"
-    "- mappingのキーは標準カラム名、値はCSVカラム名\n"
+    "- mappingには標準カラム名（standard_column）と対応するCSVカラム名（csv_column）の組を、1つの標準カラムにつき1組だけ入れる\n"
     "- birth_year等はageに変換可能なのでマッピング対象にする\n"
     "- extra_columnsには行動履歴・嗜好・利用状況・ライフステージなど回答に影響するカラムのみ含める\n"
     "- extra_columnsに含めてはいけないもの: 氏名・姓・名・メールアドレス・電話番号・住所詳細・ID・作成日時・更新日時など個人識別情報やメタデータ\n"
@@ -159,7 +160,7 @@ DATASET_NAME_GENERATION_PROMPT = (
 )
 
 # ---------------------------------------------------------------------------
-# バッチ推論（ペルソナ回答）
+# Persona answers (on-demand inference via Step Functions)
 # ---------------------------------------------------------------------------
 
 PERSONA_RESPONSE_ATTITUDE_PREFIX = (
@@ -183,7 +184,7 @@ SURVEY_QUESTION_FORMAT_TEMPLATE = (
 )
 
 # ---------------------------------------------------------------------------
-# 標準カラム定義（マッピング用）
+# Standard column definitions (for mapping)
 # ---------------------------------------------------------------------------
 
 STANDARD_COLUMNS: Dict[str, Dict[str, Any]] = {
@@ -224,7 +225,7 @@ STANDARD_COLUMNS: Dict[str, Dict[str, Any]] = {
 
 
 # ---------------------------------------------------------------------------
-# ヘルパー関数
+# Helper functions
 # ---------------------------------------------------------------------------
 
 
@@ -233,7 +234,7 @@ def build_column_mapping_prompt(
     samples: Dict[str, List[str]],
     standard_cols: Dict[str, Any],
 ) -> str:
-    """カラムマッピング提案用プロンプトを構築する。"""
+    """Build the prompt that proposes column mappings."""
     csv_lines = []
     for col in columns:
         sample_vals = samples.get(col, [])
@@ -250,7 +251,7 @@ def build_column_mapping_prompt(
 
 
 def build_insight_prompt(summary: Dict[str, Any], template: SurveyTemplate) -> str:
-    """統計要約からインサイトレポート生成プロンプトを構築する。"""
+    """Build the insight report prompt from statistical summaries."""
     summary_json = json.dumps(summary, ensure_ascii=False, indent=2)
     return INSIGHT_REPORT_PROMPT_TEMPLATE.format(summary_json=summary_json)
 
@@ -259,7 +260,7 @@ def build_persona_system_prompt(
     persona_row: Dict[str, Any],
     extra_columns: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    """ペルソナ属性からシステムプロンプトを構築する。"""
+    """Build the system prompt from persona attributes."""
     parts = [PERSONA_RESPONSE_ATTITUDE_PREFIX]
 
     attr_labels = {
@@ -312,5 +313,110 @@ def build_persona_system_prompt(
 
 
 def build_dataset_name_prompt(condition: str) -> str:
-    """データセット名自動生成プロンプトを構築する。"""
+    """Build the prompt that auto-generates a dataset name."""
     return DATASET_NAME_GENERATION_PROMPT.format(condition=condition)
+
+
+# ---------------------------------------------------------------------------
+# Prompt for asking the persona to answer the survey (on-demand inference via Step Functions)
+# ---------------------------------------------------------------------------
+
+
+def format_questions_for_prompt(questions: Sequence[Question]) -> str:
+    """Turn the questions into the prompt text (wording unchanged)."""
+    lines: List[str] = []
+    for i, q in enumerate(questions, 1):
+        lines.append(f"質問{i} (ID: {q.id}): {q.text}")
+        if q.question_type == "multiple_choice":
+            if q.allow_multiple:
+                max_note = (
+                    f"（最大{q.max_selections}個まで）" if q.max_selections > 0 else ""
+                )
+                lines.append(f"  タイプ: 選択式・複数回答{max_note}")
+                lines.append("  【必ず以下の選択肢から選んでください】")
+            else:
+                lines.append("  タイプ: 選択式・単一回答")
+                lines.append("  【必ず以下の選択肢から1つ選んでください】")
+            for j, opt in enumerate(q.options, 1):
+                lines.append(f"  {j}. {opt}")
+            if q.allow_multiple:
+                lines.append(
+                    f"  【回答例】{q.options[0]}|{q.options[1] if len(q.options) > 1 else q.options[0]}"
+                )
+                lines.append(
+                    "  【注意】選択肢の文言をそのまま使用し、説明や理由は含めないでください"
+                )
+            else:
+                lines.append(f"  【回答例】{q.options[0]}")
+                lines.append(
+                    "  【注意】選択肢の文言をそのまま使用し、説明や理由は含めないでください"
+                )
+        elif q.question_type == "free_text":
+            lines.append(
+                "  タイプ: 自由記述（あなた自身の経験・価値観・こだわりを具体的に盛り込んで200文字以内で回答してください。一般的・抽象的な回答は避けてください）"
+            )
+        elif q.question_type == "scale_rating":
+            lines.append(
+                f"  タイプ: スケール評価（{q.scale_min}〜{q.scale_max}の整数で回答してください）"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_survey_user_content(
+    questions_text: str,
+    image_names: Sequence[str],
+    image_blocks: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """The user message: the image names and images first, then the questions.
+
+    The order is the same as before the move to Step Functions.
+    """
+    content: List[Dict[str, Any]] = []
+    if image_blocks:
+        names = "\n".join(f"- {name}" for name in image_names)
+        content.append(
+            {"type": "text", "text": f"以下の画像が添付されています:\n{names}\n"}
+        )
+        content.extend(image_blocks)
+    content.append(
+        {
+            "type": "text",
+            "text": SURVEY_QUESTION_FORMAT_TEMPLATE.format(
+                questions_text=questions_text
+            ),
+        }
+    )
+    return content
+
+
+def _answer_property(question: Question) -> Dict[str, Any]:
+    """The schema of one question's value."""
+    if question.question_type == "multiple_choice":
+        option = {"type": "string", "enum": list(question.options)}
+        if question.allow_multiple:
+            # An empty list is unusable (parse_answers); structured output
+            # accepts only minItems 0 or 1, so max_selections stays in the code
+            return {"type": "array", "items": option, "minItems": 1}
+        return option
+    if question.question_type == "scale_rating":
+        values = list(range(int(question.scale_min), int(question.scale_max) + 1))
+        return {"type": "integer", "enum": values}
+    return {"type": "string"}
+
+
+def build_answer_schema(questions: Sequence[Question]) -> Dict[str, Any]:
+    """The structured-output schema: every question by ID, required."""
+    return {
+        "type": "object",
+        "properties": {
+            "answers": {
+                "type": "object",
+                "properties": {q.id: _answer_property(q) for q in questions},
+                "required": [q.id for q in questions],
+                "additionalProperties": False,
+            }
+        },
+        "required": ["answers"],
+        "additionalProperties": False,
+    }

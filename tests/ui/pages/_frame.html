@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{#
+  Frame for component tests. Inherits base.html as is and puts an h1 and the
+  component in the body. A bare component has no heading or landmarks, so it is
+  rendered inside the same frame as a real screen; that lets axe-core run its
+  page-has-heading-one, landmark-one-main and region rules without disabling them.
+#}
+{% block content %}
+<h1 class="text-2xl font-bold text-gray-900 mb-4">{{ heading | default("部品のテスト") }}</h1>
+{% block component %}{% endblock %}
+{% endblock %}

@@ -1,101 +1,183 @@
-"""
-src.managers.shared.model_validation の単体テスト
+"""Unit tests for src.managers.shared.model_validation.
 
-AgentDiscussionManager, InterviewManager の両方から共通利用される
-モデル選択バリデーションロジックをテストします。
+Tests the model selection validation logic shared by AgentDiscussionManager and
+InterviewManager.
 """
 
 import pytest
-from unittest.mock import patch
 
 from src.models.errors import CodedError, ErrorCode
+from src.managers.agent_discussion_manager import AgentDiscussionManagerError
+from src.managers.interview_manager import InterviewValidationError
 from src.managers.shared.model_validation import (
-    resolve_effective_persona_models,
-    validate_document_size_for_models,
+    ensure_opt_in_allowed,
+    validate_model_selection,
 )
+from tests.error_helpers import raises_code
 
 
 class _DummyError(CodedError):
-    """テスト用のドメイン例外。"""
+    """Domain exception for tests."""
 
 
-class TestResolveEffectivePersonaModels:
-    """未選択ペルソナへのconfig.AGENT_MODEL_ID補完のテスト
-
-    Issue #107再レビュー: config.AGENT_MODEL_IDが環境でGemma4等に設定されうるため、
-    persona_models未選択（None扱い）のペルソナも実際に呼び出されるモデルとして
-    検証対象に含める必要がある。
-    """
-
-    def test_unselected_persona_falls_back_to_agent_model_id(self):
-        with patch("src.managers.shared.model_validation.config") as mock_config:
-            mock_config.AGENT_MODEL_ID = "google.gemma-4-31b"
-            resolved = resolve_effective_persona_models(["persona-1"], None)
-
-        assert resolved == {"persona-1": "google.gemma-4-31b"}
-
-    def test_selected_persona_keeps_explicit_choice(self):
-        with patch("src.managers.shared.model_validation.config") as mock_config:
-            mock_config.AGENT_MODEL_ID = "google.gemma-4-31b"
-            resolved = resolve_effective_persona_models(
-                ["persona-1"], {"persona-1": "openai.gpt-5.6-terra"}
-            )
-
-        assert resolved == {"persona-1": "openai.gpt-5.6-terra"}
-
-    def test_gemma4_as_env_default_still_enforces_size_limit(self):
-        """config.AGENT_MODEL_IDがGemma4の場合、persona_models未選択でも上限が効くこと。"""
-        documents_total_size = 4 * 1024 * 1024  # 4MB > 3.5MB上限
-
-        with patch("src.managers.shared.model_validation.config") as mock_config:
-            mock_config.AGENT_MODEL_ID = "google.gemma-4-31b"
-            effective = resolve_effective_persona_models(["persona-1"], None)
-
-        with pytest.raises(_DummyError) as exc_info:
-            validate_document_size_for_models(
-                documents_total_size,
-                effective,
-                _DummyError,
-                ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-            )
-
-        assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE
+JP_HAIKU_5_5 = "jp.anthropic.claude-haiku-5-5"
+JP_HAIKU_4_5 = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
+GLOBAL_SONNET_5 = "global.anthropic.claude-sonnet-5"
+TERRA = "global.openai.gpt-6.1-terra"
+LUNA = "global.openai.gpt-6-luna"
 
 
-class TestValidateDocumentSizeForModels:
-    """Gemma4等のmax_request_bytesに対するドキュメント合計サイズ検証のテスト"""
+def _validate_discussion(model_ids, gpt_allowed=lambda: False):
+    validate_model_selection(
+        model_ids,
+        AgentDiscussionManagerError,
+        ErrorCode.DISCUSSION_MODEL_UNSUPPORTED,
+        ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+        gpt_allowed=gpt_allowed,
+    )
 
-    def test_gemma4_over_limit_raises_capacity_error(self):
-        with pytest.raises(_DummyError) as exc_info:
-            validate_document_size_for_models(
-                4 * 1024 * 1024,  # 4MB > 3.5MB上限
-                {"persona-1": "google.gemma-4-31b"},
-                _DummyError,
-                ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-            )
 
-        assert exc_info.value.code is ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE
+def _validate_interview(model_ids, gpt_allowed=lambda: False):
+    validate_model_selection(
+        model_ids,
+        InterviewValidationError,
+        ErrorCode.INTERVIEW_MODEL_UNSUPPORTED,
+        ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+        gpt_allowed=gpt_allowed,
+    )
 
-    def test_gemma4_under_limit_passes(self):
-        validate_document_size_for_models(
-            1 * 1024 * 1024,  # 1MB < 3.5MB上限
-            {"persona-1": "google.gemma-4-31b"},
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
-        )  # 例外が発生しないことを確認
 
-    def test_no_persona_models_skips_validation(self):
-        validate_document_size_for_models(
-            100 * 1024 * 1024,  # 100MB
-            None,
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
+class TestValidateModelSelectionByScope:
+    """Accepts only models in the scope list or the environment default."""
+
+    @pytest.fixture
+    def jp(self, monkeypatch):
+        from src.config import config
+
+        monkeypatch.setattr(config, "INFERENCE_SCOPE", "jp")
+        monkeypatch.setattr(config, "AGENT_MODEL_ID", JP_HAIKU_5_5)
+
+    @pytest.fixture
+    def global_scope(self, monkeypatch):
+        from src.config import config
+
+        monkeypatch.setattr(config, "INFERENCE_SCOPE", "global")
+        monkeypatch.setattr(
+            config, "AGENT_MODEL_ID", "global.anthropic.claude-haiku-5-5"
         )
 
-    def test_claude_model_has_no_limit(self):
-        validate_document_size_for_models(
-            100 * 1024 * 1024,  # 100MB
-            {"persona-1": "global.anthropic.claude-haiku-4-5-20251001-v1:0"},
-            _DummyError,
-            ErrorCode.DISCUSSION_MODEL_INPUT_TOO_LARGE,
+    def test_jp_accepts_the_jp_models(self, jp):
+        _validate_discussion({"p1": JP_HAIKU_5_5, "p2": JP_HAIKU_4_5, "p3": None})
+        _validate_interview({"p1": JP_HAIKU_4_5})
+
+    def test_jp_accepts_the_agent_model_id_outside_the_list(self, jp, monkeypatch):
+        from src.config import config
+
+        monkeypatch.setattr(config, "AGENT_MODEL_ID", "custom.agent-model")
+        _validate_discussion({"p1": "custom.agent-model"})
+
+    def test_jp_rejects_a_global_model_for_discussion(self, jp):
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_UNSUPPORTED
+        ):
+            _validate_discussion({"p1": GLOBAL_SONNET_5})
+
+    def test_jp_rejects_a_global_model_for_interview(self, jp):
+        with raises_code(
+            InterviewValidationError, ErrorCode.INTERVIEW_MODEL_UNSUPPORTED
+        ):
+            _validate_interview({"p1": GLOBAL_SONNET_5})
+
+    def test_jp_rejects_a_gpt_model_as_unsupported(self, jp):
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_UNSUPPORTED
+        ):
+            _validate_discussion({"p1": TERRA}, gpt_allowed=lambda: True)
+
+    def test_global_rejects_a_retired_model_as_unsupported(self, global_scope):
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_UNSUPPORTED
+        ):
+            _validate_discussion({"p1": "google.gemma-4-31b"}, gpt_allowed=lambda: True)
+
+    def test_global_rejects_a_jp_model(self, global_scope):
+        with raises_code(
+            AgentDiscussionManagerError, ErrorCode.DISCUSSION_MODEL_UNSUPPORTED
+        ):
+            _validate_discussion({"p1": JP_HAIKU_4_5})
+
+    def test_global_gpt_model_while_not_allowed_is_the_disabled_error(
+        self, global_scope
+    ):
+        with raises_code(
+            AgentDiscussionManagerError,
+            ErrorCode.DISCUSSION_MODEL_ADDITIONAL_MODELS_DISABLED,
+        ):
+            _validate_discussion({"p1": TERRA})
+
+    def test_interview_gpt_model_while_not_allowed_is_the_disabled_error(
+        self, global_scope
+    ):
+        with raises_code(
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+        ):
+            _validate_interview({"p1": LUNA})
+
+    def test_global_accepts_gpt_models_when_allowed(self, global_scope):
+        _validate_discussion({"p1": TERRA, "p2": LUNA}, gpt_allowed=lambda: True)
+        _validate_interview({"p1": LUNA}, gpt_allowed=lambda: True)
+
+    def test_global_accepts_haiku_5_5(self, global_scope):
+        _validate_discussion({"p1": "global.anthropic.claude-haiku-5-5"})
+
+    def test_setting_is_read_only_when_a_gpt_model_is_chosen(self, global_scope):
+        """Claude-only selections never read the administrator's setting."""
+        calls = []
+
+        def allowed():
+            calls.append(1)
+            return False
+
+        _validate_discussion(
+            {"p1": "global.anthropic.claude-haiku-5-5", "p2": None}, gpt_allowed=allowed
         )
+        assert calls == []
+
+
+class TestEnsureOptInAllowed:
+    """The check run again on a stored selection (every interview send)."""
+
+    @pytest.fixture(autouse=True)
+    def global_scope(self, monkeypatch):
+        from src.config import config
+
+        monkeypatch.setattr(config, "INFERENCE_SCOPE", "global")
+        monkeypatch.setattr(
+            config, "AGENT_MODEL_ID", "global.anthropic.claude-haiku-5-5"
+        )
+
+    def _check(self, model_ids, allowed):
+        ensure_opt_in_allowed(
+            model_ids,
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+            gpt_allowed=lambda: allowed,
+        )
+
+    def test_gpt_while_off_is_refused(self):
+        with raises_code(
+            InterviewValidationError,
+            ErrorCode.INTERVIEW_MODEL_ADDITIONAL_MODELS_DISABLED,
+        ):
+            self._check({"p1": LUNA}, allowed=False)
+
+    def test_gpt_while_on_passes(self):
+        self._check({"p1": TERRA}, allowed=True)
+
+    def test_unknown_stored_id_is_not_refused(self):
+        """A retired stored ID is called as the environment default, so it is let through."""
+        self._check({"p1": "openai.gpt-5.6-terra", "p2": None}, allowed=False)
+
+    def test_nothing_chosen_passes(self):
+        self._check(None, allowed=False)

@@ -13,7 +13,7 @@ uv run pytest -m e2e             # 固定E2E回帰（起動中の:8000に実AWS�
 uv run ruff check --fix .        # リント自動修正
 uv run mypy src/ web/            # 型チェック
 ./scripts/build-css.sh --minify  # CSSビルド
-cd cdk && npx cdk deploy --all   # CDKデプロイ
+./deploy.sh                      # AWS へのデプロイ（CloudShell。閉域は --closed。cdk/README.md）
 ```
 
 ## テスト実行ルーティング
@@ -23,6 +23,7 @@ cd cdk && npx cdk deploy --all   # CDKデプロイ
 | src/managers/ | `uv run pytest tests/unit/ -q` |
 | src/services/ | `uv run pytest tests/integration/ -q` |
 | web/routers/ | `uv run pytest tests/api/ -q` |
+| deploy.sh, scripts/*.sh, Dockerfile, run_htmx.py | `uv run pytest tests/infra/ -q` |
 | web/templates/, 主要画面フロー | `uv run pytest -m e2e`（アプリ起動が前提。初回のみ `uv run playwright install chromium`） |
 | cdk/ | `cd cdk && npx tsc --noEmit && npm test && npx cdk synth --no-staging` |
 
@@ -39,6 +40,8 @@ cd cdk && npx cdk deploy --all   # CDKデプロイ
 
 - コミットメッセージ: `feat:`, `fix:`, `refactor:`, `doc:`, `test:` プレフィックス
 - Python docstring: 英語
+- コード内のコメント（`#`、`//`、`/* */`、`{# #}`、`<!-- -->`）: 英語。画面・プロンプト・エラー文などの文字列リテラルは対象外（日本語のまま）
+- コメントに内部の仕様 ID（`U2`、`BR13.2`、`NFR1.33`、`Q3` など）を書かない。参照先が git に入っておらず、読み手が辿れないため。理由・制約をその場の英文で書く。変更履歴（「U2 で…に変えた」）も書かず、今の振る舞いと理由だけを書く。辿れるもの（ソース、テスト、環境変数名、`docs/` の文書）へのポインタは可
 - 包括的言語を使用（master→main, whitelist→allowlist）
 - デプロイ前: pytest + ruff + mypy 全パス必須。CDK変更時は `npx cdk diff` で確認
 

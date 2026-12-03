@@ -1,0 +1,41 @@
+{#
+  Bulk selection. The tri-state "select all", the selection-count announcement, enabling/disabling the action button, and handling rows added by "show more" are all done by BulkSelect in app.js.
+  Put the action bar and the row checkboxes inside the same list element (for example the tab's list panel).
+
+  bulk_select_bar arguments:
+    resource_type ... kind of target (for example "persona")
+    selectable    ... whether items can be selected; False on the "shared with me" tab (renders nothing)
+    action_label  ... label of the action button
+    dialog_id     ... id of the dialog the action button opens (the share dialog id is passed here)
+#}
+{% macro bulk_select_bar(resource_type, selectable, action_label="共有先を設定", dialog_id=None) -%}
+{%- if selectable %}
+<div data-bulk-select="{{ resource_type }}" data-testid="bulk-select-bar" class="flex flex-wrap items-center gap-4 mb-3">
+    <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+        <input type="checkbox" data-bulk-all data-testid="bulk-select-all" class="rounded border-gray-300">
+        すべて選択
+    </label>
+    {# Live region announcing the selection count. Rendered from page load; only its text is swapped when the count changes. #}
+    <p data-bulk-count data-testid="bulk-select-count" role="status" aria-live="polite" class="text-sm text-gray-700">0 件を選択中</p>
+    <button type="button" data-bulk-action data-testid="bulk-select-action" disabled
+            {%- if dialog_id %} aria-haspopup="dialog" data-dialog-open="{{ dialog_id }}"{% endif %}
+            class="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-600 disabled:cursor-not-allowed">
+        {{ action_label }}
+    </button>
+</div>
+{%- endif %}
+{%- endmacro %}
+
+{#
+  Row checkbox. Read out as "Select <name>".
+  Arguments:
+    value      ... row id (submitted value)
+    name       ... row name
+    selectable ... renders nothing when False
+#}
+{% macro bulk_select_row(value, name, selectable=True) -%}
+{%- if selectable -%}
+<input type="checkbox" name="ids" value="{{ value }}" aria-label="{{ name }} を選択" data-bulk-row
+       data-testid="bulk-select-row" class="rounded border-gray-300">
+{%- endif -%}
+{%- endmacro %}

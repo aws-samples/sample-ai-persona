@@ -51,6 +51,7 @@ Router層 → Manager層 → Service層。Models は全層から参照可。逆�
 - なぜshared/でなくcomponents/か: 共有対象がビジネスルールを含むためshared/には置けず、かつManager同士はインポート禁止。そこでManager → Component → Serviceの順方向を持つManager層の部品として切り出す
 - Serviceはコンストラクタ注入で受け取る（`service_factory`を直接参照しない。テスト時はモック注入）
 - Router・他Managerをインポートしてはならない（Component → Managerは逆方向）。Service・Shared・Models・Prompts・configは参照可
+- Component どうしは一方向・循環なしなら依存してよい（例: `ResourceSharing` → `AccessPolicy`）。循環は `tests/unit/test_architecture_deps.py` がファイル単位のグラフで検査する
 - 使いどころ: 同一のビジネスワークフローが2つ以上のManagerにコピーされる場合のみ。単一Managerでしか使わないロジックはそのManagerに置く
 - 例: `PersonaAgentIntegration`（KB/データセット分析ツールとpromptセクションの組み立てを discussion / interview Manager で共有）
 
@@ -67,6 +68,7 @@ Router層 → Manager層 → Service層。Models は全層から参照可。逆�
 - 環境変数は`src/config.py`経由で参照すること。直接`os.environ`を使ってはならない
 - Service固有の例外クラスを定義すること
 - リトライ・タイムアウト・バックオフ処理はこの層に閉じること
+- DynamoDB のテーブルごとのストア（`XxxStore`）は `src/services/stores/` に 1 テーブル 1 ファイルで置くこと。ストアどうしは import しない（`tests/unit/test_architecture_deps.py` がファイル単位で検査する）
 - **Service層に書いてはならないものの具体例:**
   - ビジネスルール判定（件数上下限、ステータス遷移、フェーズ別分岐）
   - ワークフロー制御（ラウンド管理、発言順序決定、continue判定）
