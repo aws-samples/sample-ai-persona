@@ -11,7 +11,7 @@ AI ペルソナシステムを AWS にデプロイするための CDK コード�
   - [設定（`cdk/parameters.ts`）](#設定cdkparametersts)
   - [方法 A: CloudShell でスクリプトを実行する（推奨）](#方法-a-cloudshell-でスクリプトを実行する推奨)
   - [方法 B: 手元の端末で `cdk deploy` を実行する](#方法-b-手元の端末で-cdk-deploy-を実行する)
-  - [VPC Block Public Access がオンのアカウント](#vpc-block-public-access-がオンのアカウント)
+  - [VPC Block Public Access が有効なアカウントの場合](#vpc-block-public-access-が有効なアカウントの場合)
   - [デプロイ後: 最初の admin を作る](#デプロイ後-最初の-admin-を作る)
 - [更新と切り戻し](#更新と切り戻し)
   - [更新時の再デプロイ](#更新時の再デプロイ)
@@ -126,14 +126,14 @@ flowchart TB
 
 3. 終わると、アプリの URL と、最初の admin を作るコマンドが表示されます。続けて「[デプロイ後: 最初の admin を作る](#デプロイ後-最初の-admin-を作る)」へ進みます
 
-必要に応じて、次のオプションを付けます。
+必要に応じて、次のオプションを付けます。**再デプロイのたびに付与が必要**
 
 | オプション | 説明 |
 |---|---|
 | `--region <リージョン>` | 東京（ap-northeast-1）以外にデプロイする（Edge は us-east-1） |
 | `--inference-scope jp` | 推論を国内に限る（下の「[推論の範囲](#推論の範囲inferencescope)」） |
-| `--allowed-ips <CIDR,CIDR>` | CloudFront の WAF で許可する送信元の IPv4 CIDR（カンマ区切り）。指定した場合は `parameters.ts` の `allowedIpAddresses` より優先される。**再デプロイのたびに付与が必要** |
-| `--allow-bpa-exclusion` | VPC Block Public Access が有効のとき、ALB のサブネットを除外にしてデプロイする（下の「[VPC Block Public Access がオンのアカウント](#vpc-block-public-access-がオンのアカウント)」） |
+| `--allowed-ips <CIDR,CIDR>` | CloudFront の WAF で許可する送信元の IPv4 CIDR（カンマ区切り）。指定した場合は `parameters.ts` の `allowedIpAddresses` より優先される。 |
+| `--allow-bpa-exclusion` | VPC Block Public Access が有効のとき、ALB のサブネットを除外にしてデプロイする（下の「[VPC Block Public Access が有効なアカウントの場合](#vpc-block-public-access-が有効なアカウントの場合)」） |
 | `--image-tag <タグ>` | 前の版に戻す（下の「[前の版に戻す](#前の版に戻す)」） |
 | `--restart-app` | Secrets Manager の秘密の値を書き換えたあとに、タスクを入れ替える |
 
@@ -213,7 +213,7 @@ aws cloudformation describe-stacks --stack-name AIPersonaDev-App --region ${REGI
 - Nemotron の Parquet を既定のキー（`persona-dataset/nemotron-personas-japan.parquet`）以外に置いたときは、`-c closedNemotronDatasetKey=<キー>` も毎回付けます（`deploy.sh` の `--nemotron-dataset-key` にあたります）
 - 再デプロイで付け忘れると、検証用 EC2・許可した CIDR・Resolver が消えます（[閉域構成ガイドの「再デプロイの注意」](../docs/closed_network.md#再デプロイの注意)）
 
-### VPC Block Public Access がオンのアカウント
+### VPC Block Public Access が有効なアカウントの場合
 
 アカウントの VPC Block Public Access（VPC BPA）が有効の場合、CloudFront は内部 ALB のサブネットに VPC オリジンを作成・更新ができず、サブネットへの通信も通りません。App スタックは、指定があるときだけ ALB のサブネットを BPA の除外（`allow-bidirectional`）にし、VPC オリジンをそ作成します。
 
@@ -248,7 +248,7 @@ aws cognito-idp admin-add-user-to-group --region ${REGION:-ap-northeast-1} \
 
 最新のコードを取り込み（`git pull`）、もう一度デプロイします。アプリのコードを自分で変えたときは、先にコミットしておきます。
 
-- **方法 A**: `./deploy.sh` を実行します。コードが変わっていなければ、イメージは送り直しません
+- **方法 A**: `./deploy.sh` を実行します。前回デプロイ時に指定していたオプションがあれば**付与が必要**です。（リージョン、IP制限など）
 - **方法 B**: ステップ 1 の変数を設定し直し（bootstrap は不要）、ステップ 2〜4 を実行します
 
 CDK を変えたときは、デプロイの前にローカルの検査（`uv run pytest -q`、`uv run ruff check .`、`uv run mypy src/ web/`、`cd cdk && npx tsc --noEmit && npm test && npx cdk synth --no-staging`）を通し、差分を確かめます。テーブル・バケット・User Pool が置き換わる差分（同じ論理 ID の `[-]` と `[+]`）があれば止めてください。
