@@ -904,6 +904,130 @@ class TestStructuredOutputRetry:
         assert "予期しない内部エラー" not in str(exc_info.value)
 
 
+def _signed_reasoning(text="考え中"):
+    """A Bedrock reasoning block whose signature binds it to the tools of its turn."""
+    return {"reasoningContent": {"reasoningText": {"text": text, "signature": "sig"}}}
+
+
+def _tool_turn_history():
+    """History left by a tool-using call: reasoning blocks next to tool use and text."""
+    return [
+        {"role": "user", "content": [{"text": "データを分析して"}]},
+        {
+            "role": "assistant",
+            "content": [
+                _signed_reasoning(),
+                {
+                    "toolUse": {
+                        "toolUseId": "t1",
+                        "name": "analyze_dataset",
+                        "input": {},
+                    }
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "t1", "content": [{"text": "集計結果"}]}}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [_signed_reasoning("まとめ"), {"text": "分析が終わりました"}],
+        },
+    ]
+
+
+def _has_reasoning(messages):
+    return any(
+        "reasoningContent" in block
+        for message in messages
+        for block in message.get("content", [])
+    )
+
+
+class TestReasoningDroppedBeforeStructuredOutput:
+    """structured_output after a tool-using call sends history without reasoning blocks.
+
+    ``structured_output`` swaps the tool list for the output schema alone, and
+    Bedrock rejects a signed reasoning block sent with a tool list other than the
+    one it was made with ("Invalid signature in thinking block"), on every retry.
+    """
+
+    def _agent_that_leaves(self, history, structured_result):
+        agent = MagicMock()
+        agent.messages = []
+        seen: list = []
+
+        def call(_prompt):
+            agent.messages.extend(history)
+
+        def structured_output(*_args, **_kwargs):
+            seen.append([dict(m, content=list(m["content"])) for m in agent.messages])
+            return structured_result
+
+        agent.side_effect = call
+        agent.structured_output.side_effect = structured_output
+        return agent, seen
+
+    def test_persona_generation_sends_no_reasoning_to_structured_output(self):
+        agent, seen = self._agent_that_leaves(_tool_turn_history(), "personas")
+
+        result, thinking_log = AgentService().run_persona_generation(
+            agent=agent,
+            prompt="データ",
+            structured_prompt="JSON出力",
+            output_schema=MagicMock,
+        )
+
+        assert result == "personas"
+        assert seen and not _has_reasoning(seen[0])
+        # tool use, tool results and text stay, so the analysis is still in context
+        blocks = [b for m in seen[0] for b in m["content"]]
+        assert any("toolUse" in b for b in blocks)
+        assert any("toolResult" in b for b in blocks)
+        assert {"text": "分析が終わりました"} in blocks
+        # the thinking log shown to the user is unchanged
+        assert {"type": "thinking", "content": "分析が終わりました"} in thinking_log
+
+    def test_a_message_of_reasoning_alone_keeps_no_signed_block(self):
+        # an empty message is rejected too, so it is neither emptied nor left signed
+        history = [
+            {"role": "user", "content": [{"text": "データ"}]},
+            {"role": "assistant", "content": [_signed_reasoning()]},
+            {"role": "user", "content": [{"text": "続けて"}]},
+            {"role": "assistant", "content": [{"text": "分析が終わりました"}]},
+        ]
+        agent, seen = self._agent_that_leaves(history, "personas")
+
+        AgentService().run_persona_generation(
+            agent=agent,
+            prompt="データ",
+            structured_prompt="JSON出力",
+            output_schema=MagicMock,
+        )
+
+        assert seen and not _has_reasoning(seen[0])
+        assert all(message["content"] for message in seen[0])
+        # roles still alternate
+        assert [m["role"] for m in seen[0]] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+
+    def test_advanced_analysis_sends_no_reasoning_to_structured_output(self):
+        agent, seen = self._agent_that_leaves(_tool_turn_history(), _analysis_output())
+
+        AgentService().run_advanced_analysis(
+            agent, "分析", {"plan": "{}"}, source_id="f1"
+        )
+
+        assert seen and not _has_reasoning(seen[0])
+
+
 class TestReportGenerationCapacity:
     """Tests for overload error handling in run_report_agent_streaming.
 

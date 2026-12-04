@@ -321,6 +321,42 @@ def _restore_history(agent: Any, snapshot: Optional[List[Any]]) -> None:
     messages[:] = snapshot
 
 
+# Stands in for a message that held nothing but reasoning
+_REASONING_PLACEHOLDER = {"text": "(reasoning omitted)"}
+
+
+def _drop_reasoning(agent: Any) -> None:
+    """Take the reasoning blocks out of the history before ``structured_output``.
+
+    ``structured_output`` sends the history with the output schema as the only
+    tool. Bedrock binds each signed reasoning block to the tool list of the turn
+    that made it, so after a tool-using call it rejects the request with
+    "Invalid signature in thinking block" on every retry. Reasoning of finished
+    turns may be left out; text, tool use and tool results stay. A message of
+    reasoning alone gets a short placeholder text instead, since an empty message
+    is rejected too and dropping it would break the user/assistant alternation.
+    """
+    messages = getattr(agent, "messages", None)
+    if not isinstance(messages, list):
+        return
+    cleaned: List[Any] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            cleaned.append(message)
+            continue
+        kept = [
+            block
+            for block in content
+            if not (isinstance(block, dict) and "reasoningContent" in block)
+        ]
+        if len(kept) == len(content):
+            cleaned.append(message)
+            continue
+        cleaned.append({**message, "content": kept or [dict(_REASONING_PLACEHOLDER)]})
+    messages[:] = cleaned
+
+
 def _is_input_rejected(error: BaseException) -> bool:
     """Whether the model refused the request itself (sending it again fails again).
 
@@ -1382,6 +1418,7 @@ class AgentService:
         try:
             agent(prompt)
             thinking_log = self._extract_thinking_log(agent)
+            _drop_reasoning(agent)
 
             max_retries = 2
             last_error = None
@@ -1639,6 +1676,7 @@ class AgentService:
 
         def run() -> dict[str, Any]:
             agent(message)
+            _drop_reasoning(agent)
             output = self._advanced_structured(
                 agent,
                 AdvancedAnalysisOutput,
