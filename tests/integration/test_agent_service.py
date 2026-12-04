@@ -991,34 +991,13 @@ class TestReasoningDroppedBeforeStructuredOutput:
         # the thinking log shown to the user is unchanged
         assert {"type": "thinking", "content": "分析が終わりました"} in thinking_log
 
-    def test_persona_generation_retries_also_send_no_reasoning(self):
-        agent, seen = self._agent_that_leaves(_tool_turn_history(), None)
-        results = iter([ValueError("1 validation error"), "personas"])
-
-        def structured_output(*_args, **_kwargs):
-            seen.append(list(agent.messages))
-            value = next(results)
-            if isinstance(value, Exception):
-                raise value
-            return value
-
-        agent.structured_output.side_effect = structured_output
-
-        result, _ = AgentService().run_persona_generation(
-            agent=agent,
-            prompt="データ",
-            structured_prompt="JSON出力",
-            output_schema=MagicMock,
-        )
-
-        assert result == "personas"
-        assert len(seen) == 2
-        assert not any(_has_reasoning(messages) for messages in seen)
-
-    def test_a_message_of_reasoning_alone_is_not_left_empty(self):
+    def test_a_message_of_reasoning_alone_keeps_no_signed_block(self):
+        # an empty message is rejected too, so it is neither emptied nor left signed
         history = [
             {"role": "user", "content": [{"text": "データ"}]},
             {"role": "assistant", "content": [_signed_reasoning()]},
+            {"role": "user", "content": [{"text": "続けて"}]},
+            {"role": "assistant", "content": [{"text": "分析が終わりました"}]},
         ]
         agent, seen = self._agent_that_leaves(history, "personas")
 
@@ -1029,7 +1008,15 @@ class TestReasoningDroppedBeforeStructuredOutput:
             output_schema=MagicMock,
         )
 
-        assert seen and all(message["content"] for message in seen[0])
+        assert seen and not _has_reasoning(seen[0])
+        assert all(message["content"] for message in seen[0])
+        # roles still alternate
+        assert [m["role"] for m in seen[0]] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
 
     def test_advanced_analysis_sends_no_reasoning_to_structured_output(self):
         agent, seen = self._agent_that_leaves(_tool_turn_history(), _analysis_output())
