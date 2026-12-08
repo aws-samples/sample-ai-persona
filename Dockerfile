@@ -1,5 +1,5 @@
 # Reference: https://docs.astral.sh/uv/guides/integration/docker/#available-images
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-trixie
 
 # uv is used at build time only; it is not needed at runtime.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
