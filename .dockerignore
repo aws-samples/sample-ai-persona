@@ -31,3 +31,4 @@ sample_data/
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 run_htmx.py
+vendor/

@@ -1,0 +1,19 @@
+{
+  "name": "ai-persona-browser-vendor",
+  "private": true,
+  "description": "Browser libraries served from web/static/js/vendor. Run scripts/sync-vendor.sh after changing a version.",
+  "dependencies": {
+    "@dicebear/core": "9.4.2",
+    "@dicebear/notionists": "9.4.2",
+    "alpinejs": "3.14.8",
+    "dompurify": "3.5.1",
+    "htmx.org": "1.9.10",
+    "marked": "15.0.7"
+  },
+  "vendorFiles": {
+    "alpine.min.js": "alpinejs/dist/cdn.min.js",
+    "htmx.min.js": "htmx.org/dist/htmx.min.js",
+    "marked.min.js": "marked/marked.min.js",
+    "purify.min.js": "dompurify/dist/purify.min.js"
+  }
+}
