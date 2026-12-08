@@ -18,8 +18,8 @@
                     <tr>
                         <td class="px-3 py-2 font-mono text-gray-900">{{ col.name }}</td>
                         <td class="px-3 py-2">
-                            <select class="border rounded px-2 py-1 text-sm" 
-                                onchange="updateColumnType({{ loop.index0 }}, this.value)">
+                            <select class="border rounded px-2 py-1 text-sm"
+                                data-column-index="{{ loop.index0 }}" data-column-field="data_type">
                                 <option value="string" {% if col.data_type == 'string' %}selected{% endif %}>string</option>
                                 <option value="integer" {% if col.data_type == 'integer' %}selected{% endif %}>integer</option>
                                 <option value="float" {% if col.data_type == 'float' %}selected{% endif %}>float</option>
@@ -31,7 +31,7 @@
                         <td class="px-3 py-2">
                             <input type="text" class="border rounded px-2 py-1 text-sm w-full"
                                 placeholder="カラムの説明"
-                                onchange="updateColumnDesc({{ loop.index0 }}, this.value)"
+                                data-column-index="{{ loop.index0 }}" data-column-field="description"
                             />
                         </td>
                     </tr>
