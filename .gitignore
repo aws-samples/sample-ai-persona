@@ -47,3 +47,6 @@ tailwindcss
 
 # Playwright E2E failure artifacts
 test-results/
+
+# Browser vendor manifest (scripts/sync-vendor.sh)
+vendor/node_modules/

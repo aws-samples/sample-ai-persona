@@ -245,27 +245,26 @@
 
 <script>
 // Safe innerHTML assignment (sanitized with DOMPurify)
-// NOTE: onchange is allowed because it is used by the server-side template (schema_preview.html)
 function safeSetInnerHTML(elementOrId, html) {
     const el = typeof elementOrId === 'string' ? document.getElementById(elementOrId) : elementOrId;
     if (el) {
-        el.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onchange'] }); // nosemgrep: insecure-document-method
+        el.innerHTML = DOMPurify.sanitize(html); // nosemgrep: insecure-document-method
     }
 }
 
-function updateColumnType(index, value) {
-    const alpineData = Alpine.$data(document.getElementById('upload-form'));
-    if (alpineData && alpineData.columns[index]) {
-        alpineData.columns[index].data_type = value;
-    }
-}
+// Schema preview edits are wired by delegation: the preview HTML is sanitized,
+// so it cannot carry inline event handlers.
+const SCHEMA_COLUMN_FIELDS = ['data_type', 'description'];
 
-function updateColumnDesc(index, value) {
+document.addEventListener('change', function(evt) {
+    const input = evt.target.closest('#schema-preview [data-column-index]');
+    if (!input) return;
+    const field = input.dataset.columnField;
+    if (!SCHEMA_COLUMN_FIELDS.includes(field)) return;
     const alpineData = Alpine.$data(document.getElementById('upload-form'));
-    if (alpineData && alpineData.columns[index]) {
-        alpineData.columns[index].description = value;
-    }
-}
+    const column = alpineData && alpineData.columns[Number(input.dataset.columnIndex)];
+    if (column) column[field] = input.value;
+});
 
 let uploadFormData = { columns: [], filename: '', rowCount: 0 };
 

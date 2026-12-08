@@ -135,3 +135,44 @@ class TestDatasetEdit:
         _wait_until_request_ends(ui)
         assert ui.requests.count("/settings/datasets/d1") == 1
         assert _is_open(ui, "edit-dataset-modal")
+
+
+class TestDatasetSchemaPreview:
+    """Edits in the schema preview reach the columns that the upload sends."""
+
+    @pytest.fixture
+    def preview(self, settings_screen: UiHarness) -> UiHarness:
+        ui = settings_screen
+        ui.respond(
+            "/settings/datasets/analyze",
+            body=render_page(
+                "settings/partials/schema_preview.html",
+                columns=[{"name": "age", "data_type": "string", "description": ""}],
+                row_count=3,
+            ),
+        )
+        ui.page.click("[data-dialog-open='upload-modal']")
+        ui.page.set_input_files(
+            "#csv-file-input",
+            files=[{"name": "a.csv", "mimeType": "text/csv", "buffer": b"age\n1\n"}],
+        )
+        ui.page.wait_for_selector("#schema-preview select")
+        ui.settle()
+        return ui
+
+    def _column(self, ui: UiHarness) -> Any:
+        return ui.page.evaluate(
+            "() => Alpine.$data(document.getElementById('upload-form')).columns[0]"
+        )
+
+    def test_type_change_updates_the_column(self, preview: UiHarness) -> None:
+        preview.page.select_option("#schema-preview select", "integer")
+
+        assert self._column(preview)["data_type"] == "integer"
+
+    def test_description_change_updates_the_column(self, preview: UiHarness) -> None:
+        field = preview.page.locator("#schema-preview input[type='text']")
+        field.fill("年齢")
+        field.dispatch_event("change")
+
+        assert self._column(preview)["description"] == "年齢"
