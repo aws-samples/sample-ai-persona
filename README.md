@@ -8,9 +8,14 @@
 ## セットアップ
 ### AWS 上へのデプロイ
 
+目的に合わせて選択してください。
+
+- [AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)
+  — 手元に開発環境を用意せず、まず動かして試したい場合。
 - [AWS CDK を利用したデプロイ手順](./cdk/README.md)
+  — 詳細なパラメータ設定や変更を加えたい、AWS CDK でデプロイ、管理したい場合。
 - [閉域構成でのデプロイ手順](./docs/closed_network.md)
-- [AWS Generative AI Solution Box からのワンクリックデプロイ](https://aws-samples.github.io/sample-one-click-generative-ai-solutions/solutions/ai-persona/)（準備中）
+  — インターネットへ出る経路のない VPC 上で動かし、許可したネットワークからのみ利用したい場合。
 
 ### バージョン更新
 
