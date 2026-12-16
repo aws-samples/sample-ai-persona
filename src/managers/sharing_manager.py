@@ -196,7 +196,8 @@ class SharingManager:
 
         Args:
             profile_hidden: For a persona, the "hide profile details"
-                setting; ``None`` leaves it as it is. It is written before the
+                setting; ``None`` leaves it as it is, and so does a save that
+                chooses no department. It is written before the
                 shares, so a persona is never shared for a moment with
                 details its owner chose to hide.
 
@@ -207,13 +208,17 @@ class SharingManager:
         """
         table = self._table(resource_type)
         self._require_valid_id(table, resource_id)
+        chosen = list(selected)
 
         def run() -> ShareSaveResult:
             change = self._resource_sharing.build_change(
-                principal, selected=selected, unchanged=unchanged, initial=initial
+                principal, selected=chosen, unchanged=unchanged, initial=initial
             )
+            # The setting only means something toward the departments chosen here, so a
+            # save that chooses none leaves it as it is (the dialog disables it too)
             if (
                 profile_hidden is not None
+                and chosen
                 and table.resource_type is ResourceType.PERSONA
             ):
                 self._set_profile_hidden(principal, table, resource_id, profile_hidden)

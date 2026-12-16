@@ -1,12 +1,12 @@
 """A hidden persona profile never reaches a share recipient's screens or API.
 
-The profile carries one marker string in every hidden field; the detail page,
-the export and the JSON API answered to a share recipient must not contain it,
-while the owner and the admin still get it.
+The profile carries one marker string in every hidden field. A share recipient
+cannot open the detail page, the export or the JSON detail API (403, without
+the marker), while the owner and the admin still get everything.
 """
 
 from dataclasses import replace
-from typing import Any, Iterator
+from typing import Iterator
 from unittest.mock import patch
 
 import pytest
@@ -46,29 +46,25 @@ def hidden() -> Iterator[U5]:
         yield state
 
 
-def _responses(client: Any, pid: str) -> dict[str, str]:
-    return {
-        path: client.get(path).text
-        for path in (
-            f"/persona/{pid}",
-            f"/persona/{pid}/export",
-            f"/api/personas/{pid}",
-        )
-    }
-
-
-def test_share_recipient_gets_none_of_the_hidden_profile(client, hidden):
+def test_share_recipient_cannot_open_the_detail_page_export_or_api(client, hidden):
     pid = hidden.persona.id
-    responses = _responses(_as(client, "peer"), pid)
-    for path, body in responses.items():
-        assert MARK not in body, path
-        assert hidden.persona.name in body, path
-    assert 'data-testid="persona-profile-hidden"' in responses[f"/persona/{pid}"]
+    peer = _as(client, "peer")
+    for path in (
+        f"/persona/{pid}",
+        f"/persona/{pid}/header",
+        f"/persona/{pid}/export",
+        f"/api/personas/{pid}",
+    ):
+        response = peer.get(path)
+        assert response.status_code == 403, path
+        assert MARK not in response.text, path
 
 
 @pytest.mark.parametrize("who", ["owner", "admin"])
 def test_people_who_manage_get_everything(client, hidden, who):
     pid = hidden.persona.id
-    responses = _responses(_as(client, who), pid)
-    for path, body in responses.items():
-        assert MARK in body, path
+    caller = _as(client, who)
+    for path in (f"/persona/{pid}", f"/persona/{pid}/export", f"/api/personas/{pid}"):
+        response = caller.get(path)
+        assert response.status_code == 200, path
+        assert MARK in response.text, path

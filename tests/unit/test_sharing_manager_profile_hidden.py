@@ -122,16 +122,27 @@ class TestSave:
 
     def test_admin_may_change_it(self, manager, store, bodies):
         store.add("p1", "sub-b")
+        _save(manager, ADMIN, "p1", hidden=True)
+        assert bodies.hidden["p1"] is True
+
+    @pytest.mark.parametrize("hidden", [True, False])
+    def test_it_is_left_alone_when_no_department_is_chosen(
+        self, manager, store, bodies, hidden
+    ):
+        store.add("p1", "sub-b", {"sales"})
+        bodies.hidden["p1"] = not hidden
         manager.save(
-            ADMIN,
+            MEMBER_B,
             "persona",
             "p1",
             selected=[],
             unchanged=[],
-            initial=[],
-            profile_hidden=True,
+            initial=["sales"],
+            profile_hidden=hidden,
         )
-        assert bodies.hidden["p1"] is True
+        assert bodies.hidden["p1"] is (not hidden)
+        assert "profile" not in bodies.calls
+        assert not store.bodies["p1"].get("shared_group_ids")
 
     def test_the_setting_is_written_before_the_shares(self, manager, store, bodies):
         store.add("p1", "sub-b")

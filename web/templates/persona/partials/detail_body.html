@@ -35,12 +35,10 @@
             <p class="text-sm text-gray-500 mb-1">名前</p>
             <p class="font-semibold text-gray-900">{{ persona.name }}</p>
         </div>
-        {% if not persona.profile_redacted %}
         <div class="bg-gray-50 rounded-md p-4">
             <p class="text-sm text-gray-500 mb-1">年齢</p>
             <p class="font-semibold text-gray-900">{{ persona.age }}歳</p>
         </div>
-        {% endif %}
         <div class="bg-gray-50 rounded-md p-4">
             <p class="text-sm text-gray-500 mb-1">職業</p>
             <p class="font-semibold text-gray-900">{{ persona.occupation }}</p>
@@ -76,12 +74,6 @@
     {% endif %}
 </div>
 
-{% if persona.profile_redacted %}
-{#- The owner chose to hide the profile details from share recipients. #}
-<div class="bg-white rounded-lg shadow-md p-6 mb-6" data-testid="persona-profile-hidden">
-    <p class="text-gray-700">プロフィール詳細は、所有者の設定により非公開です。</p>
-</div>
-{% else %}
 <!-- Background -->
 <div class="bg-white rounded-lg shadow-md p-6 mb-6">
     <h2 class="text-xl font-semibold text-gray-900 mb-4 flex items-center gap-2">{{ icon_document("w-5 h-5 text-gray-600") }} 背景・プロフィール</h2>
@@ -132,7 +124,6 @@
         {% endfor %}
     </ul>
 </div>
-{% endif %}
 
 {#- Long-term memory (memory screen) is for users who can manage only. Users the persona is shared with get no link. #}
 {% if manageable %}

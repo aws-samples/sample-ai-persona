@@ -500,6 +500,8 @@ class TestChatPage:
         assert "鈴木" in html
         assert "ヒミツの口調" not in html
         assert "87歳" not in html
+        assert 'href="/persona/p2"' not in html
+        assert 'href="/persona/p1"' in html
 
     def test_unreadable_participant_shows_the_stop_panel(self, iw, client):
         session = iw.start("p1", "p2")

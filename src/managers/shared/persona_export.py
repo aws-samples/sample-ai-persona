@@ -61,11 +61,9 @@ def render_persona_markdown(persona: Persona) -> str:
     :class:`Persona` fields used here.
     """
     lines: list[str] = [f"# {escape_markdown(persona.name)}", "", "## 基本情報", ""]
-    redacted = persona.profile_redacted
     profile = [
         ("名前", persona.name),
-        # A redacted copy has no age (0 stands in for the required field)
-        ("年齢", None if redacted else persona.age),
+        ("年齢", persona.age),
         ("性別", gender_label(persona.gender) if persona.gender else None),
         ("職業", persona.occupation),
         ("国", persona.country),
@@ -77,9 +75,6 @@ def render_persona_markdown(persona: Persona) -> str:
         for label, v in profile
         if v not in (None, "")
     ]
-    if redacted:
-        # Only the fields shown to share recipients; no empty sections
-        return "\n".join(lines).rstrip() + "\n"
     lines += ["", "## 背景", ""]
     lines += [
         escape_markdown(line)

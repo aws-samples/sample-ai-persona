@@ -55,7 +55,11 @@ from .components.source_file_catalog import SourceFileCatalog
 from .components.asset_delivery import AssetDelivery
 from .components.owner_directory import OWNER_UNKNOWN, OwnerDirectory
 from .components.participant_reader import ParticipantReader
-from .components.profile_visibility import can_see_profile, shown_to
+from .components.profile_visibility import (
+    can_see_profile,
+    ensure_profile_visible,
+    shown_to,
+)
 from .components.resource_lookup import ResourceLookup
 from .components.resource_sharing import ResourceSharing
 from .components.sharing_runtime import (
@@ -621,6 +625,7 @@ class PersonaManager:
 
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when unreadable or missing
+            AccessDeniedError: The profile is hidden from the user (403)
             PersonaManagerError: When the persona cannot be read
         """
         persona = self._read_consistent(persona_id)
@@ -645,12 +650,14 @@ class PersonaManager:
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when the user cannot read it
                 (the owner name is never shown for an unreadable persona)
+            AccessDeniedError: The profile is hidden from the user (403)
         """
         target = self._target_of(persona, persona.id)
         AccessPolicy.ensure_readable(principal, target, ErrorCode.PERSONA_NOT_FOUND)
+        ensure_profile_visible(principal, persona)
         labels = self._owner_labels([persona])
         return PersonaDetail(
-            persona=shown_to(principal, persona),
+            persona=persona,
             manageable=AccessPolicy.can_manage(principal, target),
             owner_label=None if labels is None else labels[persona.id],
             shared_with=self._resource_sharing.department_names(
@@ -2075,11 +2082,13 @@ class PersonaManager:
 
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when unreadable or missing
+            AccessDeniedError: The profile is hidden from the user (403)
         """
         persona, _ = self._readable_target(principal, persona_id)
+        ensure_profile_visible(principal, persona)
         return PersonaExport(
             filename=export_filename(persona.name),
-            body=render_persona_markdown(shown_to(principal, persona)),
+            body=render_persona_markdown(persona),
         )
 
 

@@ -132,7 +132,7 @@
                             {%- endif %}
                         </div>
                     </div>
-                    {%- if participant.linkable %}
+                    {%- if participant.linkable and not (persona and persona.profile_redacted) %}
                     <a href="/persona/{{ participant.persona_id }}" class="text-xs text-gray-700 hover:text-blue-600 flex-shrink-0">詳細</a>
                     {%- endif %}
                 </div>

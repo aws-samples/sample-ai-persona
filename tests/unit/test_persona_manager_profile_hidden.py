@@ -1,7 +1,8 @@
-"""PersonaManager: a hidden profile is redacted for readers who cannot manage it.
+"""PersonaManager: a hidden profile is kept from readers who cannot manage it.
 
 Owners and admins see everything; share recipients see only the name,
-occupation, tags and avatar. AI use (``get_personas_for_use``) keeps the full
+occupation, tags and avatar in lists, and cannot open the detail page or
+export it. AI use (``get_personas_for_use``) keeps the full
 profile.
 """
 
@@ -14,7 +15,9 @@ from src.managers.components.analysis_record_archive import AnalysisRecordArchiv
 from src.managers.components.resource_sharing import ResourceSharing
 from src.managers.components.source_file_catalog import SourceFileCatalog
 from src.managers.persona_manager import PersonaManager
+from src.models.errors import AccessDeniedError, ErrorCode
 from src.models.persona import Persona
+from tests.error_helpers import raises_code
 from tests.unit import test_persona_manager_sharing as sharing_world
 from tests.unit.persona_u5_world import (
     ADMIN_P,
@@ -57,19 +60,15 @@ class TestDetail:
         assert detail.persona.background == SECRET
         assert not detail.persona.profile_redacted
 
-    def test_a_share_recipient_sees_the_redacted_copy(self, world):
+    def test_a_share_recipient_cannot_open_it(self, world):
         persona = _hidden(world)
-        detail = world.manager().get_persona_detail(SALES_PEER, persona.id)
-        assert detail.persona.profile_redacted
-        assert detail.persona.background == ""
-        assert detail.persona.gender is None
-        assert detail.persona.name == persona.name
-        assert detail.persona.tags == persona.tags
+        with raises_code(AccessDeniedError, ErrorCode.ACCESS_DENIED):
+            world.manager().get_persona_detail(SALES_PEER, persona.id)
 
-    def test_describe_redacts_too(self, world):
+    def test_describe_refuses_too(self, world):
         persona = _hidden(world)
-        detail = world.manager().describe_persona(SALES_PEER, persona)
-        assert detail.persona.profile_redacted
+        with raises_code(AccessDeniedError, ErrorCode.ACCESS_DENIED):
+            world.manager().describe_persona(SALES_PEER, persona)
 
     def test_a_shown_profile_is_unchanged(self, world):
         persona = world.add_persona(make_persona(A.sub, ["sales"], background=SECRET))
@@ -78,16 +77,10 @@ class TestDetail:
 
 
 class TestExport:
-    def test_recipient_gets_only_the_shown_fields(self, world):
+    def test_a_share_recipient_cannot_export_it(self, world):
         persona = _hidden(world)
-        body = world.manager().export_persona(SALES_PEER, persona.id).body
-        assert "関西弁" not in body
-        assert "大阪" not in body
-        assert "効率" not in body
-        # No empty sections and no "0 歳"
-        assert "年齢" not in body
-        assert "## 背景" not in body and "## 価値観" not in body
-        assert persona.name in body and "会社員" in body and "都市" in body
+        with raises_code(AccessDeniedError, ErrorCode.ACCESS_DENIED):
+            world.manager().export_persona(SALES_PEER, persona.id)
 
     def test_owner_gets_everything(self, world):
         persona = _hidden(world)
