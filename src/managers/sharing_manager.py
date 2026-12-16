@@ -197,9 +197,9 @@ class SharingManager:
         Args:
             profile_hidden: For a persona, the "hide profile details"
                 setting; ``None`` leaves it as it is, and so does a save that
-                chooses no department. It is written before the
-                shares, so a persona is never shared for a moment with
-                details its owner chose to hide.
+                chooses no department. Hiding is written before the
+                shares and showing after them, so neither a moment of the
+                save nor a failed save shows details the owner chose to hide.
 
         Raises:
             CodedError: The type's NOT_FOUND, sharing validation / capacity
@@ -216,15 +216,20 @@ class SharingManager:
             )
             # The setting only means something toward the departments chosen here, so a
             # save that chooses none leaves it as it is (the dialog disables it too)
-            if (
+            applies = (
                 profile_hidden is not None
                 and chosen
                 and table.resource_type is ResourceType.PERSONA
-            ):
-                self._set_profile_hidden(principal, table, resource_id, profile_hidden)
+            )
+            # Hiding goes first and showing goes last, so a failure on either side
+            # leaves the profile hidden rather than shown
+            if applies and profile_hidden:
+                self._set_profile_hidden(principal, table, resource_id, True)
             self._resource_sharing.update_shares(
                 principal, AccessTarget(table.resource_type, resource_id), change
             )
+            if applies and profile_hidden is False:
+                self._set_profile_hidden(principal, table, resource_id, False)
             return ShareSaveResult(table.resource_type, 1, (resource_id,))
 
         return self._guard(run)

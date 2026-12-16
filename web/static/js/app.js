@@ -1214,7 +1214,7 @@ registerBlock('DepartmentPicker', function() {
         const form = formOf(picker);
         if (!form) return false;
         return Array.from(form.querySelectorAll('[data-tracks-change]'))
-            .some((input) => !input.disabled && input.checked !== (input.dataset.initialChecked === 'true'));
+            .some((input) => !input.matches(':disabled') && input.checked !== (input.dataset.initialChecked === 'true'));
     }
 
     function syncRequiresDepartment(picker) {

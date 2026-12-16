@@ -9,6 +9,7 @@ from src.managers.components.resource_sharing import ResourceSharing
 from src.managers.sharing_manager import SharingManager
 from src.models.errors import AccessDeniedError, CodedError, ErrorCode
 from src.models.persona import Persona
+from src.services.stores.resource_share_store import ResourceShareStoreError
 from tests.error_helpers import raises_code
 from tests.unit.test_resource_sharing import (
     ADMIN,
@@ -144,11 +145,26 @@ class TestSave:
         assert "profile" not in bodies.calls
         assert not store.bodies["p1"].get("shared_group_ids")
 
-    def test_the_setting_is_written_before_the_shares(self, manager, store, bodies):
+    def test_hiding_is_written_before_the_shares(self, manager, store, bodies):
         store.add("p1", "sub-b")
         store.before_write.append(lambda: bodies.calls.append("shares"))
         _save(manager, MEMBER_B, "p1", hidden=True)
         assert bodies.calls == ["profile", "shares"]
+
+    def test_showing_is_written_after_the_shares(self, manager, store, bodies):
+        store.add("p1", "sub-b")
+        bodies.hidden["p1"] = True
+        store.before_write.append(lambda: bodies.calls.append("shares"))
+        _save(manager, MEMBER_B, "p1", hidden=False)
+        assert bodies.calls == ["shares", "profile"]
+
+    def test_a_failed_save_keeps_the_profile_hidden(self, manager, store, bodies):
+        store.add("p1", "sub-b")
+        bodies.hidden["p1"] = True
+        store.fail_writes += [ResourceShareStoreError("boom")] * 3
+        with pytest.raises(CodedError):
+            _save(manager, MEMBER_B, "p1", hidden=False)
+        assert bodies.hidden["p1"] is True
 
     def test_omitted_leaves_it_unchanged(self, manager, store, bodies):
         store.add("p1", "sub-b")

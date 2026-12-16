@@ -278,6 +278,16 @@ def test_profile_option_is_off_limits_while_no_department_is_chosen(
     assert share.page.is_enabled(PROFILE)
 
 
+def test_a_profile_change_that_cannot_be_sent_does_not_enable_saving(
+    share: UiHarness,
+) -> None:
+    _open_single(share, _view(selected=frozenset(), profile_hidden=False))
+    share.page.check("[data-department-option][value='sales']")
+    share.page.check(PROFILE)
+    share.page.uncheck("[data-department-option][value='sales']")
+    assert share.page.is_disabled(SAVE)
+
+
 def test_open_share_dialog_has_no_axe_violations(share: UiHarness) -> None:
     _open_single(share)
     share.check_a11y()
