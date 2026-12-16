@@ -328,7 +328,7 @@ def chat(screen_client: Any) -> Generator[InterviewView]:
     interviews = Mock()
     interviews.get_interview_session.return_value = view
     personas = Mock()
-    personas.get_personas_for_use.return_value = [SATO]
+    personas.get_personas_shown_for_use.return_value = [SATO]
     with (
         patch("web.routers.interview.get_interview_manager", return_value=interviews),
         patch("web.routers.interview.get_persona_manager", return_value=personas),
@@ -398,7 +398,9 @@ def test_a_chat_that_cannot_continue_is_shown_stopped(
     with patch(
         "web.routers.interview.get_persona_manager",
         return_value=Mock(
-            get_personas_for_use=Mock(side_effect=ParticipantNotFoundError("gone"))
+            get_personas_shown_for_use=Mock(
+                side_effect=ParticipantNotFoundError("gone")
+            )
         ),
     ):
         ui.load_screen(screen_client, f"/interview/chat/{chat.id}")
