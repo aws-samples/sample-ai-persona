@@ -40,11 +40,29 @@
     <p id="share-scope-note" class="text-xs text-gray-700">※ 選べるのは所属グループだけです。それ以外の共有先は変わりません</p>
     {%- endif %}
 
+    {%- if view.profile_hidden is not none %}
+    <div class="rounded-md border border-gray-200 p-3">
+        <input type="hidden" name="profile_option" value="1">
+        <label class="flex items-start gap-2 text-sm text-gray-900">
+            <input type="checkbox" name="profile_hidden" value="1" data-testid="share-profile-hidden"
+                   class="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                   {%- if view.profile_hidden %} checked{% endif %}>
+            <span>プロフィール詳細を共有先に見せない
+                <span class="block text-xs text-gray-600">共有先には氏名・職業・タグ・画像だけが表示されます</span>
+            </span>
+        </label>
+    </div>
+    {%- endif %}
+
     {%- if view.show_persona_notice %}
     <div id="share-persona-notice" class="text-sm text-gray-700 bg-yellow-50 border border-yellow-200 rounded-md p-3">
         <p class="font-medium">ペルソナを共有すると、次のことが起こります</p>
         <ul class="list-disc pl-5 mt-1 space-y-1">
-            <li>生成過程（分析の詳細）も共有先に見えます</li>
+            {%- if view.profile_hidden %}
+            <li data-testid="share-notice-ai-reflects">プロフィール詳細を見せない場合も、このペルソナを使った議論・インタビューの AI の発言とレポートには、プロフィールの内容が反映されます</li>
+            {%- else %}
+            <li data-testid="share-notice-analysis">生成過程（分析の詳細）も共有先に見えます</li>
+            {%- endif %}
             <li>あなたとの会話から蓄積された記憶は、共有先の人との会話でも思い出されます</li>
             <li>共有先の人は記憶の一覧を見られず、共有先の人との会話は記憶に書き込まれません</li>
         </ul>

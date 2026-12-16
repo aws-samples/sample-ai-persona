@@ -248,11 +248,20 @@ async def save_bulk_shares(request: Request, resource_type: str) -> Any:
 async def save_shares(request: Request, resource_type: str, resource_id: str) -> Any:
     """Save for one item."""
     values = await _picker_values(request)
+    form = await request.form()
+    # An unchecked box is not sent, so profile_option tells that the option was on the form
+    profile_hidden = "profile_hidden" in form if "profile_option" in form else None
     principal = _principal(request)
     manager = get_sharing_manager()
     return await _save(
         request,
         resource_type,
-        lambda: manager.save(principal, resource_type, resource_id, **values),
+        lambda: manager.save(
+            principal,
+            resource_type,
+            resource_id,
+            profile_hidden=profile_hidden,
+            **values,
+        ),
         bulk=False,
     )

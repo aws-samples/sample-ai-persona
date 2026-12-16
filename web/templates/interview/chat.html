@@ -54,17 +54,19 @@
                              data-avatar-size="48"></div>
                         <div class="min-w-0">
                             <h3 class="font-semibold text-gray-900 text-lg truncate">{{ participant.name }}</h3>
-                            <p class="text-sm text-blue-600 font-medium truncate">{{ participant.occupation }} / {{ participant.age }}歳</p>
+                            <p class="text-sm text-blue-600 font-medium truncate">{{ participant.occupation }}{% if not participant.profile_redacted %} / {{ participant.age }}歳{% endif %}</p>
                         </div>
                     </div>
                     <a href="/persona/{{ participant.id }}" class="text-xs text-gray-500 hover:text-blue-600 flex-shrink-0">詳細</a>
                 </div>
+                {%- if not participant.profile_redacted %}
                 <p class="text-sm text-gray-600 mt-2 line-clamp-2">{{ participant.background[:100] }}{% if participant.background|length > 100 %}...{% endif %}</p>
                 <div class="mt-2 flex flex-wrap gap-1">
                     {% for value in participant.values[:2] %}
                     <span class="bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full">{{ value[:15] }}{% if value|length > 15 %}...{% endif %}</span>
                     {% endfor %}
                 </div>
+                {%- endif %}
             </div>
             {% endfor %}
         </div>

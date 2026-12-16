@@ -70,7 +70,7 @@
     <label class="relative cursor-pointer persona-filter-item block h-full" id="persona-card-{{ persona.id }}"
            data-persona-name="{{ persona.name }}"
            data-persona-occupation="{{ persona.occupation }}"
-           data-persona-age="{{ persona.age }}"
+           data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
            data-persona-gender="{{ persona.gender or '' }}"
            data-persona-country="{{ persona.country or '' }}"
            data-persona-tags="{{ persona.tags | join(',') }}">
@@ -79,11 +79,11 @@
                data-persona-shared="{{ 'true' if tab == 'shared' else 'false' }}"
                data-persona-name="{{ persona.name }}"
                data-persona-occupation="{{ persona.occupation }}"
-               data-persona-age="{{ persona.age }}"
+               data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
                data-persona-values="{{ persona.values | join('|') }}"
                data-persona-tags="{{ persona.tags | join(',') }}"
                data-persona-background="{{ persona.background }}"
-               aria-label="{{ persona.name }}（{{ persona.occupation }}・{{ persona.age }}歳）を議論に追加"
+               aria-label="{{ persona.name }}（{{ persona.occupation }}{% if not persona.profile_redacted %}・{{ persona.age }}歳{% endif %}）を議論に追加"
                :checked="$store.discussionSetup?.isSelected?.('{{ persona.id }}') || false"
                @change="$store.discussionSetup?.toggle?.($event.target)"
                class="peer sr-only">
@@ -99,7 +99,9 @@
                         <h3 class="font-semibold text-gray-900 truncate" title="{{ persona.name }}">{{ persona.name }}</h3>
                         <p class="text-sm text-gray-500 flex items-center gap-1 min-w-0">
                             <span class="truncate" title="{{ persona.occupation }}">{{ persona.occupation }}</span>
+                            {%- if not persona.profile_redacted %}
                             <span class="flex-shrink-0">/ {{ persona.age }}歳</span>
+                            {%- endif %}
                         </p>
                         {%- if tab == "shared" %}
                         {#- Personas shared with the user are marked in text (they can be chosen and used; nothing is written to their memory). #}
@@ -125,7 +127,7 @@
             </div>
             <!-- Profile (background). flex-1 absorbs spare space so card heights are uniform in the grid. -->
             <p class="text-xs text-gray-600 mt-2 line-clamp-3 flex-1">
-                {{ persona.background }}
+                {%- if persona.profile_redacted %}プロフィール詳細は非公開です{% else %}{{ persona.background }}{% endif %}
             </p>
             {% if persona.tags %}
             <!-- The tag row is pinned to the bottom of the card -->
@@ -141,7 +143,7 @@
     <div class="bg-white rounded-lg shadow-md p-6 hover:shadow-lg transition-shadow persona-filter-item" id="persona-card-{{ persona.id }}"
          data-persona-name="{{ persona.name }}"
          data-persona-occupation="{{ persona.occupation }}"
-         data-persona-age="{{ persona.age }}"
+         data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
          data-persona-gender="{{ persona.gender or '' }}"
          data-persona-country="{{ persona.country or '' }}"
          data-persona-tags="{{ persona.tags | join(',') }}">
@@ -158,7 +160,7 @@
                      data-avatar-size="48"></div>
                 <div class="min-w-0">
                     <h2 class="text-lg font-semibold text-gray-900 truncate">{{ persona.name }}</h2>
-                    <p class="text-sm text-gray-500 truncate">{{ persona.occupation }} / {{ persona.age }}歳</p>
+                    <p class="text-sm text-gray-500 truncate">{{ persona.occupation }}{% if not persona.profile_redacted %} / {{ persona.age }}歳{% endif %}</p>
                     {{ owner_line(persona, tab, listing) }}
                     {{ share_line(persona, tab, listing) }}
                 </div>
@@ -190,7 +192,8 @@
 
         <!-- Background (truncated) -->
         <p class="text-gray-600 text-sm mb-4 line-clamp-3">
-            {{ persona.background[:150] }}{% if persona.background|length > 150 %}...{% endif %}
+            {%- if persona.profile_redacted %}プロフィール詳細は非公開です
+            {%- else %}{{ persona.background[:150] }}{% if persona.background|length > 150 %}...{% endif %}{% endif %}
         </p>
 
         <!-- Tag display -->

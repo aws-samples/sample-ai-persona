@@ -5,6 +5,7 @@ use them. The Router only passes the user and attachment IDs to the Manager.
 """
 
 import json
+from dataclasses import replace
 import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -484,6 +485,21 @@ class TestChatPage:
 
     def test_missing_session_is_not_found(self, iw, client):
         assert client.get("/interview/chat/nonexistent").status_code == 404
+
+    def test_a_hidden_profile_is_not_shown_to_a_share_recipient(self, iw, client):
+        bodies = iw.api.world.persona_bodies
+        bodies["p2"] = replace(
+            bodies["p2"],
+            age=87,
+            background="背景 ヒミツの口調",
+            values=["価値観 ヒミツの口調"],
+            profile_hidden=True,
+        )
+        session = iw.start("p1", "p2")
+        html = client.get(f"/interview/chat/{session.id}").text
+        assert "鈴木" in html
+        assert "ヒミツの口調" not in html
+        assert "87歳" not in html
 
     def test_unreadable_participant_shows_the_stop_panel(self, iw, client):
         session = iw.start("p1", "p2")

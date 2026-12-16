@@ -5,6 +5,7 @@ Covers can_read for everyone at start, re-checking while running, participant st
 uses the real AccessPolicy.
 """
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Sequence
 
@@ -219,3 +220,31 @@ class TestStatusesWithBodies:
         with pytest.raises(LookupUnavailableError):
             participants.statuses_with_bodies(MEMBER_A, ["own"])
         assert bodies.calls == []
+
+
+class TestHiddenProfileOnParticipantCards:
+    """A hidden profile shows as the redacted copy to readers who cannot manage it."""
+
+    def _hide(self, bodies: StubBodies, pid: str) -> None:
+        bodies.personas[pid] = replace(bodies.personas[pid], profile_hidden=True)
+
+    def test_share_recipient_gets_the_redacted_card(self):
+        participants, _, bodies = _world()
+        self._hide(bodies, "shared")
+        _, personas = participants.statuses_with_bodies(MEMBER_A, ["shared"])
+        assert personas["shared"].profile_redacted
+        assert personas["shared"].background == ""
+
+    @pytest.mark.parametrize("who", ["owner", "admin"])
+    def test_people_who_manage_get_the_full_card(self, who):
+        participants, _, bodies = _world()
+        self._hide(bodies, "own")
+        principal = MEMBER_A if who == "owner" else ADMIN
+        _, personas = participants.statuses_with_bodies(principal, ["own"])
+        assert personas["own"].background == "背景"
+
+    def test_ai_use_keeps_the_full_profile(self):
+        participants, _, bodies = _world()
+        self._hide(bodies, "shared")
+        [persona] = participants.read_for_use(MEMBER_A, ["shared"])
+        assert persona.background == "背景"
