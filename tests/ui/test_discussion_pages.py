@@ -168,10 +168,7 @@ def test_persona_list_has_no_detail_link_for_a_hidden_profile(
     assert "伊藤 さくら" in html
     # The hidden card shows the notice panel in place of the background; the other card does not
     assert html.count('data-testid="persona-profile-hidden"') == 1
-    assert (
-        "プロフィールは非公開です" in html
-        and "プロフィールは現在参照できません" in html
-    )
+    assert "プロフィールは現在参照できません" in html
     assert "東京で働いている。" in html
 
 

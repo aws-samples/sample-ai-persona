@@ -6,10 +6,7 @@
 {% macro profile_hidden_panel(extra_class) %}
 <div class="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 {{ extra_class }}" data-testid="persona-profile-hidden">
     {{ icon_lock_closed("w-5 h-5 flex-shrink-0 text-gray-500") }}
-    <div class="text-xs leading-5 text-gray-600">
-        <p class="font-medium text-gray-700">プロフィールは非公開です</p>
-        <p>プロフィールは現在参照できません</p>
-    </div>
+    <p class="text-xs leading-5 text-gray-600">プロフィールは現在参照できません</p>
 </div>
 {% endmacro %}
 {#
