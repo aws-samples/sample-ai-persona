@@ -7,6 +7,7 @@ and keeps owner, shares, icon, generation record and created_at. Only the admin
 keys. Icon writes compare the image path.
 """
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from unittest.mock import Mock
@@ -339,6 +340,63 @@ class TestUpdateAvatar:
 
         stored = store.get(persona.id)
         assert (stored.name, stored.avatar_path) == ("編集後の名前", NEW_PATH)
+
+
+class TestUpdateProfileHidden:
+    def test_existing_item_without_the_column_reads_as_shown(self, store, client):
+        persona = _persona()
+        store.put_new(persona)
+
+        assert "profile_hidden" not in _raw(client, persona.id)
+        assert store.get(persona.id).profile_hidden is False
+
+    def test_sets_and_reads_back(self, store):
+        persona = _persona()
+        store.put_new(persona)
+
+        assert store.update_profile_hidden(persona.id, True)
+
+        assert store.get(persona.id, consistent=True).profile_hidden is True
+        assert store.get_many([persona.id])[persona.id].profile_hidden is True
+
+    def test_turning_off_removes_the_column(self, store, client):
+        persona = _persona()
+        store.put_new(persona)
+        store.update_profile_hidden(persona.id, True)
+
+        assert store.update_profile_hidden(persona.id, False)
+
+        assert "profile_hidden" not in _raw(client, persona.id)
+        assert store.get(persona.id).profile_hidden is False
+
+    def test_does_not_recreate_a_deleted_persona(self, store, client):
+        persona = _persona()
+        store.put_new(persona)
+        client.delete_item(TableName=TABLE, Key={"id": {"S": persona.id}})
+
+        assert not store.update_profile_hidden(persona.id, True)
+        assert _raw(client, persona.id) is None
+
+    def test_an_edit_keeps_the_setting(self, store):
+        persona = _persona()
+        store.put_new(persona)
+        store.update_profile_hidden(persona.id, True)
+
+        # The edit screen's copy was read before the setting changed
+        assert store.update_editable(persona.update(name="編集後の名前"))
+
+        stored = store.get(persona.id)
+        assert (stored.name, stored.profile_hidden) == ("編集後の名前", True)
+
+    def test_keeps_the_other_columns(self, store):
+        persona = _persona().with_avatar(OLD_PATH)
+        store.put_new(persona)
+        before = store.get(persona.id)
+
+        store.update_profile_hidden(persona.id, True)
+
+        after = store.get(persona.id)
+        assert replace(after, profile_hidden=False) == before
 
 
 class TestGetMany:

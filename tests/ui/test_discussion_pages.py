@@ -127,6 +127,51 @@ def test_detail_marks_participants_in_text_and_has_no_axe_violations(
     ui.check_a11y()
 
 
+def test_a_hidden_profile_has_no_detail_link(
+    ui: UiHarness, screen_client: Any, detail_manager: Mock
+) -> None:
+    view = _view(manageable=False)
+    hidden = ParticipantView("p1", "佐藤 太郎", "readable", SATO.redacted())
+    view = DiscussionView(
+        view.discussion, view.messages, [], [hidden, *view.participants[1:]], False
+    )
+    detail_manager.get_discussion.return_value = view
+
+    ui.load_screen(screen_client, f"/discussion/{view.id}")
+    ui.settle()
+
+    assert ui.page.locator("a[href='/persona/p1']").count() == 0
+    assert "佐藤 太郎" in ui.page.inner_text("[data-testid='discussion-participant']")
+
+
+@pytest.mark.parametrize("selectable", [True, False], ids=["select", "manage"])
+def test_persona_list_has_no_detail_link_for_a_hidden_profile(
+    selectable: bool,
+) -> None:
+    from web.routers import persona as persona_router
+
+    html = render_page(
+        "persona/partials/persona_list.html",
+        persona_avatar_url=persona_router.templates.env.globals["persona_avatar_url"],
+        listing=TabbedList(
+            tab=ListTab.SHARED,
+            items=[ITO.redacted(), SATO],
+            counts={"mine": 0, "shared": 2},
+            owners={"p1": "中村 由美", "p2": "中村 由美"},
+        ),
+        selectable=selectable,
+        search="",
+        is_append=False,
+    )
+    assert 'href="/persona/p2"' not in html
+    assert 'href="/persona/p1"' in html
+    assert "伊藤 さくら" in html
+    # The hidden card shows the notice panel in place of the background; the other card does not
+    assert html.count('data-testid="persona-profile-hidden"') == 1
+    assert "プロフィールは現在参照できません" in html
+    assert "東京で働いている。" in html
+
+
 # =============================================================================
 # Discussion settings screen
 # =============================================================================
@@ -328,7 +373,7 @@ def chat(screen_client: Any) -> Generator[InterviewView]:
     interviews = Mock()
     interviews.get_interview_session.return_value = view
     personas = Mock()
-    personas.get_personas_for_use.return_value = [SATO]
+    personas.get_personas_shown_for_use.return_value = [SATO]
     with (
         patch("web.routers.interview.get_interview_manager", return_value=interviews),
         patch("web.routers.interview.get_persona_manager", return_value=personas),
@@ -398,7 +443,9 @@ def test_a_chat_that_cannot_continue_is_shown_stopped(
     with patch(
         "web.routers.interview.get_persona_manager",
         return_value=Mock(
-            get_personas_for_use=Mock(side_effect=ParticipantNotFoundError("gone"))
+            get_personas_shown_for_use=Mock(
+                side_effect=ParticipantNotFoundError("gone")
+            )
         ),
     ):
         ui.load_screen(screen_client, f"/interview/chat/{chat.id}")

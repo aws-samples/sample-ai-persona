@@ -1,6 +1,6 @@
 [project]
 name = "ai-persona-system"
-version = "1.0.0"
+version = "1.1.0"
 description = "AIペルソナシステム - インタビューからペルソナを生成し、議論を通じてインサイトを生成"
 authors = [
     {name = "AI Persona Team"}

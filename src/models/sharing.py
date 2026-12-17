@@ -317,6 +317,9 @@ class ShareDialogView:
         show_scope_note: Show "選べるのは所属グループだけです".
         show_persona_notice: Show the long-term memory notice.
         no_department: No department to choose; saving is disabled.
+        profile_hidden: The "hide profile details" setting of a single
+            persona; ``None`` when the option is not offered (other types and
+            bulk dialogs).
     """
 
     resource_type: ResourceType
@@ -330,6 +333,7 @@ class ShareDialogView:
     show_scope_note: bool = False
     show_persona_notice: bool = False
     no_department: bool = False
+    profile_hidden: bool | None = None
 
     @property
     def is_bulk(self) -> bool:

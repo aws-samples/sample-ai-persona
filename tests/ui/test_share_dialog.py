@@ -244,6 +244,50 @@ def test_forbidden_is_shown_and_the_list_is_reloaded_on_close(share: UiHarness) 
     assert RELOAD in share.requests
 
 
+PROFILE = "[data-testid='share-profile-hidden']"
+
+
+def test_changing_only_the_profile_option_enables_saving(share: UiHarness) -> None:
+    _open_single(share, _view(profile_hidden=False))
+    assert share.page.is_disabled(SAVE)
+
+    share.page.check(PROFILE)
+    assert share.page.is_enabled(SAVE)
+
+    share.page.uncheck(PROFILE)
+    assert share.page.is_disabled(SAVE)
+
+
+def test_profile_option_is_off_limits_while_no_department_is_chosen(
+    share: UiHarness,
+) -> None:
+    _open_single(share, _view(profile_hidden=True))
+    assert share.page.is_enabled(PROFILE)
+
+    share.page.uncheck("[data-department-option][value='sales']")
+    assert share.page.is_disabled(PROFILE)
+    # A disabled fieldset sends neither the box nor profile_option: the setting is left as it is
+    assert share.page.evaluate(
+        """() => {
+            const data = new FormData(document.querySelector('[data-share-form]'));
+            return !data.has('profile_option') && !data.has('profile_hidden');
+        }"""
+    )
+
+    share.page.check("[data-department-option][value='plan']")
+    assert share.page.is_enabled(PROFILE)
+
+
+def test_a_profile_change_that_cannot_be_sent_does_not_enable_saving(
+    share: UiHarness,
+) -> None:
+    _open_single(share, _view(selected=frozenset(), profile_hidden=False))
+    share.page.check("[data-department-option][value='sales']")
+    share.page.check(PROFILE)
+    share.page.uncheck("[data-department-option][value='sales']")
+    assert share.page.is_disabled(SAVE)
+
+
 def test_open_share_dialog_has_no_axe_violations(share: UiHarness) -> None:
     _open_single(share)
     share.check_a11y()

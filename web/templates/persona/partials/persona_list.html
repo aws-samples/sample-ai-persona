@@ -1,7 +1,14 @@
 {% from "components/datetime.html" import iso_datetime %}
-{% from "components/icons.html" import icon_users, icon_sparkles %}
+{% from "components/icons.html" import icon_users, icon_sparkles, icon_lock_closed %}
 {% from "components/bulk_select.html" import bulk_select_bar, bulk_select_row %}
 {% from "components/status_label.html" import status_label %}
+{#- Stands in for the background of a profile hidden from the reader. It takes the background's place (3 lines tall) so the card keeps the same shape as the others. #}
+{% macro profile_hidden_panel(extra_class) %}
+<div class="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 {{ extra_class }}" data-testid="persona-profile-hidden">
+    {{ icon_lock_closed("w-5 h-5 flex-shrink-0 text-gray-500") }}
+    <p class="text-xs leading-5 text-gray-600">プロフィールは現在参照できません</p>
+</div>
+{% endmacro %}
 {#
   Persona list partial. Content of the tab (list_tabpanel).
 
@@ -70,7 +77,7 @@
     <label class="relative cursor-pointer persona-filter-item block h-full" id="persona-card-{{ persona.id }}"
            data-persona-name="{{ persona.name }}"
            data-persona-occupation="{{ persona.occupation }}"
-           data-persona-age="{{ persona.age }}"
+           data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
            data-persona-gender="{{ persona.gender or '' }}"
            data-persona-country="{{ persona.country or '' }}"
            data-persona-tags="{{ persona.tags | join(',') }}">
@@ -79,11 +86,11 @@
                data-persona-shared="{{ 'true' if tab == 'shared' else 'false' }}"
                data-persona-name="{{ persona.name }}"
                data-persona-occupation="{{ persona.occupation }}"
-               data-persona-age="{{ persona.age }}"
+               data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
                data-persona-values="{{ persona.values | join('|') }}"
                data-persona-tags="{{ persona.tags | join(',') }}"
                data-persona-background="{{ persona.background }}"
-               aria-label="{{ persona.name }}（{{ persona.occupation }}・{{ persona.age }}歳）を議論に追加"
+               aria-label="{{ persona.name }}（{{ persona.occupation }}{% if not persona.profile_redacted %}・{{ persona.age }}歳{% endif %}）を議論に追加"
                :checked="$store.discussionSetup?.isSelected?.('{{ persona.id }}') || false"
                @change="$store.discussionSetup?.toggle?.($event.target)"
                class="peer sr-only">
@@ -99,7 +106,9 @@
                         <h3 class="font-semibold text-gray-900 truncate" title="{{ persona.name }}">{{ persona.name }}</h3>
                         <p class="text-sm text-gray-500 flex items-center gap-1 min-w-0">
                             <span class="truncate" title="{{ persona.occupation }}">{{ persona.occupation }}</span>
+                            {%- if not persona.profile_redacted %}
                             <span class="flex-shrink-0">/ {{ persona.age }}歳</span>
+                            {%- endif %}
                         </p>
                         {%- if tab == "shared" %}
                         {#- Personas shared with the user are marked in text (they can be chosen and used; nothing is written to their memory). #}
@@ -109,13 +118,15 @@
                     </div>
                 </div>
                 <div class="flex items-center gap-2 flex-shrink-0">
-                    <!-- Open details in a new tab (stops propagation to the label selection) -->
+                    {#- Open details in a new tab (stops propagation to the label selection). A hidden profile has no detail page for the reader. #}
+                    {%- if not persona.profile_redacted %}
                     <a href="/persona/{{ persona.id }}" target="_blank" rel="noopener"
                        @click.stop
                        title="詳細を別タブで開く"
                        class="text-blue-600 hover:text-blue-800 text-xs underline">
                         詳細
                     </a>
+                    {%- endif %}
                     <div class="w-5 h-5 border-2 border-gray-300 rounded peer-checked:bg-blue-500 peer-checked:border-blue-500 flex items-center justify-center">
                         <svg class="w-3 h-3 text-white hidden peer-checked:block" fill="currentColor" viewBox="0 0 20 20">
                             <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/>
@@ -124,9 +135,11 @@
                 </div>
             </div>
             <!-- Profile (background). flex-1 absorbs spare space so card heights are uniform in the grid. -->
-            <p class="text-xs text-gray-600 mt-2 line-clamp-3 flex-1">
-                {{ persona.background }}
-            </p>
+            {%- if persona.profile_redacted %}
+            {{ profile_hidden_panel("mt-2 flex-1") }}
+            {%- else %}
+            <p class="text-xs text-gray-600 mt-2 line-clamp-3 flex-1">{{ persona.background }}</p>
+            {%- endif %}
             {% if persona.tags %}
             <!-- The tag row is pinned to the bottom of the card -->
             <div class="flex flex-wrap gap-1 mt-2">
@@ -141,7 +154,7 @@
     <div class="bg-white rounded-lg shadow-md p-6 hover:shadow-lg transition-shadow persona-filter-item" id="persona-card-{{ persona.id }}"
          data-persona-name="{{ persona.name }}"
          data-persona-occupation="{{ persona.occupation }}"
-         data-persona-age="{{ persona.age }}"
+         data-persona-age="{{ '' if persona.profile_redacted else persona.age }}"
          data-persona-gender="{{ persona.gender or '' }}"
          data-persona-country="{{ persona.country or '' }}"
          data-persona-tags="{{ persona.tags | join(',') }}">
@@ -158,16 +171,18 @@
                      data-avatar-size="48"></div>
                 <div class="min-w-0">
                     <h2 class="text-lg font-semibold text-gray-900 truncate">{{ persona.name }}</h2>
-                    <p class="text-sm text-gray-500 truncate">{{ persona.occupation }} / {{ persona.age }}歳</p>
+                    <p class="text-sm text-gray-500 truncate">{{ persona.occupation }}{% if not persona.profile_redacted %} / {{ persona.age }}歳{% endif %}</p>
                     {{ owner_line(persona, tab, listing) }}
                     {{ share_line(persona, tab, listing) }}
                 </div>
             </div>
             <div class="flex gap-2 flex-shrink-0">
+                {%- if not persona.profile_redacted %}
                 <a href="/persona/{{ persona.id }}"
                    class="text-blue-600 hover:text-blue-800 text-sm">
                     詳細
                 </a>
+                {%- endif %}
                 {%- if manageable %}
                 {#- The visible text is just "共有". For screen readers the name is added so the persona is identifiable (the visible text is included in the name). #}
                 <button type="button" aria-haspopup="dialog" data-dialog-open="share-dialog"
@@ -189,9 +204,13 @@
         </div>
 
         <!-- Background (truncated) -->
+        {%- if persona.profile_redacted %}
+        {{ profile_hidden_panel("mb-4 min-h-[3.75rem]") }}
+        {%- else %}
         <p class="text-gray-600 text-sm mb-4 line-clamp-3">
-            {{ persona.background[:150] }}{% if persona.background|length > 150 %}...{% endif %}
+            {{- persona.background[:150] }}{% if persona.background|length > 150 %}...{% endif -%}
         </p>
+        {%- endif %}
 
         <!-- Tag display -->
         <div class="flex flex-wrap gap-2">

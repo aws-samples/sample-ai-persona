@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from src.managers.components.resource_sharing import ResourceSharing
 from src.managers.sharing_manager import SharingManager
+from tests.unit.test_sharing_manager_profile_hidden import PersonaBodies
 from src.models.errors import LookupUnavailableError
 from tests.conftest import login_as
 from tests.unit.test_resource_sharing import DEPARTMENTS, TABLE, FakeStore
@@ -40,7 +41,9 @@ def departments() -> Mock:
 def sharing_manager(store, departments):
     sharing = ResourceSharing(store, departments, sleep=lambda _s: None)
     sharing.register(TABLE)
-    manager = SharingManager(resource_sharing=sharing)
+    manager = SharingManager(
+        resource_sharing=sharing, persona_store=PersonaBodies(store)
+    )
     with patch("web.routers.sharing.get_sharing_manager", return_value=manager):
         yield manager
 
@@ -304,3 +307,71 @@ class TestSurveyAssetsAreSharable:
             f"/share/survey/{survey.id}", data={"departments": "sales"}
         )
         assert response.status_code == 404
+
+
+# =============================================================================
+# Hiding profile details (persona only)
+# =============================================================================
+
+
+def _profile_box_checked(html: str) -> bool:
+    """Whether the profile-hidden checkbox tag carries ``checked``."""
+    start = html.rindex("<input", 0, html.index('data-testid="share-profile-hidden"'))
+    tag = html[start : html.index(">", start)]
+    return " checked" in tag
+
+
+class TestProfileHidden:
+    @pytest.fixture
+    def bodies(self, sharing_manager) -> PersonaBodies:
+        return sharing_manager._persona_store
+
+    def test_single_persona_dialog_offers_the_option(self, member_a, store, bodies):
+        store.add("p1", A)
+        html = member_a.get("/share/persona/p1/dialog").text
+        assert 'name="profile_option"' in html
+        assert 'data-testid="share-profile-hidden"' in html
+        assert not _profile_box_checked(html)
+
+        bodies.hidden["p1"] = True
+        html = member_a.get("/share/persona/p1/dialog").text
+        assert _profile_box_checked(html)
+
+    def test_hidden_dialog_drops_the_analysis_notice(self, member_a, store, bodies):
+        store.add("p1", A)
+        shown = member_a.get("/share/persona/p1/dialog").text
+        assert 'data-testid="share-notice-analysis"' in shown
+
+        bodies.hidden["p1"] = True
+        hidden = member_a.get("/share/persona/p1/dialog").text
+        assert 'data-testid="share-notice-analysis"' not in hidden
+        assert 'data-testid="share-notice-ai-reflects"' in hidden
+
+    def test_bulk_dialog_has_no_option(self, member_a, store):
+        store.add("p1", A)
+        html = member_a.get("/share/persona/dialog?ids=p1").text
+        assert 'name="profile_option"' not in html
+
+    def test_checked_box_hides(self, member_a, store, bodies):
+        store.add("p1", A)
+        response = member_a.post(
+            "/share/persona/p1",
+            data={"departments": "sales", "profile_option": "1", "profile_hidden": "1"},
+        )
+        assert response.status_code == 200
+        assert bodies.hidden["p1"] is True
+
+    def test_unchecked_box_shows(self, member_a, store, bodies):
+        store.add("p1", A)
+        bodies.hidden["p1"] = True
+        member_a.post(
+            "/share/persona/p1", data={"departments": "sales", "profile_option": "1"}
+        )
+        assert bodies.hidden["p1"] is False
+
+    def test_a_form_without_the_option_changes_nothing(self, member_a, store, bodies):
+        store.add("p1", A)
+        bodies.hidden["p1"] = True
+        member_a.post("/share/persona/p1", data={"departments": "sales"})
+        assert bodies.hidden["p1"] is True
+        assert bodies.calls == []

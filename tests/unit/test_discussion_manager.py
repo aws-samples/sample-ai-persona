@@ -5,6 +5,7 @@ are the fakes in tests/unit/discussion_world.py and the AI is mocked.
 """
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from unittest.mock import Mock, patch
 
@@ -522,6 +523,18 @@ class TestRegenerateInsights:
         profiles = ai.extract_insights.call_args.kwargs["participant_profiles"]
         names = {world.persona_bodies[p].name for p in ("p1", "p2")}
         assert {line.split(":")[0].removeprefix("- ") for line in profiles} == names
+
+    def test_a_hidden_profile_still_reaches_the_ai_in_full(self, manager, world, ai):
+        """The owner of p2 hid its profile; the AI still reads all of it."""
+        world.persona_bodies["p2"] = replace(
+            world.persona_bodies["p2"], profile_hidden=True
+        )
+        discussion = _seed(manager, world)
+        ai.extract_insights.reset_mock()
+        manager.regenerate_insights(OWNER, discussion.id)
+        profiles = ai.extract_insights.call_args.kwargs["participant_profiles"]
+        line = next(p for p in profiles if p.startswith("- 鈴木"))
+        assert "30歳" in line and "価値観: 価値" in line and "課題: 課題" in line
 
     def test_shared_reader_is_denied_before_the_ai(self, manager, world, ai):
         discussion = _seed(manager, world)

@@ -244,6 +244,7 @@ CLASSIFICATION: dict[str, Entry] = {
     # analysis record of a saved persona (after ensure_readable)
     "PersonaManager.get_analysis_record": CHECKS,
     "PersonaManager.get_personas_for_use": CHECKS,  # ParticipantReader
+    "PersonaManager.get_personas_shown_for_use": CHECKS,  # get_personas_for_use
     "PersonaManager.save_generated_personas": CHECKS,  # resource:create
     "PersonaManager.preview_binding_data": CHECKS,  # ensure_readable + can_use_asset
     "PersonaManager.export_persona": CHECKS,  # ensure_readable
