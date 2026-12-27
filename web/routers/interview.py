@@ -306,7 +306,9 @@ async def interview_chat_page(request: Request, session_id: str) -> Any:
     stopped = False
     try:
         participants = await _run(
-            get_persona_manager().get_personas_for_use, principal, view.persona_ids
+            get_persona_manager().get_personas_shown_for_use,
+            principal,
+            view.persona_ids,
         )
     except ParticipantNotFoundError:
         # A participant cannot be read. The conversation is shown but cannot continue

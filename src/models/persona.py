@@ -37,6 +37,11 @@ class Persona:
     # owner_sub is the saver; shared_group_ids is written only by ResourceSharing.
     owner_sub: str | None = field(default=None)
     shared_group_ids: frozenset[str] = field(default_factory=frozenset)
+    # Share recipients who cannot manage the persona see only the name,
+    # occupation, tags and avatar. Written only by PersonaStore.update_profile_hidden.
+    profile_hidden: bool = field(default=False)
+    # Marks a copy made by redacted(); never stored.
+    profile_redacted: bool = field(default=False)
 
     @classmethod
     def create_new(
@@ -127,6 +132,30 @@ class Persona:
             avatar_path=self.avatar_path,
             owner_sub=self.owner_sub,
             shared_group_ids=self.shared_group_ids,
+            profile_hidden=self.profile_hidden,
+        )
+
+    def redacted(self) -> "Persona":
+        """
+        Return the copy shown to a share recipient of a hidden profile.
+
+        Only the name, occupation, tags and avatar are kept (plus the IDs and
+        owner/share columns the screens need). ``age`` is required, so it is
+        set to 0 and ``profile_redacted`` tells templates to leave it out.
+        """
+        return replace(
+            self,
+            age=0,
+            background="",
+            values=[],
+            pain_points=[],
+            goals=[],
+            gender=None,
+            country=None,
+            city=None,
+            generation_log=None,
+            generation_context=None,
+            profile_redacted=True,
         )
 
     def owned_by(self, owner_sub: str) -> "Persona":
@@ -168,6 +197,10 @@ class Persona:
             data["shared_group_ids"] = sorted(self.shared_group_ids)
         else:
             data.pop("shared_group_ids", None)
+        # Stored only when on; the redacted marker is never stored
+        if not self.profile_hidden:
+            data.pop("profile_hidden", None)
+        data.pop("profile_redacted", None)
         return data
 
     @classmethod
@@ -179,4 +212,6 @@ class Persona:
         parsed["created_at"] = datetime.fromisoformat(parsed["created_at"])
         parsed["updated_at"] = datetime.fromisoformat(parsed["updated_at"])
         parsed["shared_group_ids"] = frozenset(parsed.get("shared_group_ids") or ())
+        parsed["profile_hidden"] = bool(parsed.get("profile_hidden", False))
+        parsed.pop("profile_redacted", None)
         return cls(**parsed)

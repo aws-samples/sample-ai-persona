@@ -249,6 +249,33 @@ class PersonaStore:
             return False
         return True
 
+    def update_profile_hidden(self, persona_id: str, hidden: bool) -> bool:
+        """Set or clear the profile-hidden setting, writing only that column.
+
+        The column is stored only when on, so turning it off removes it.
+
+        Returns:
+            ``False`` when the persona does not exist (nothing is created).
+        """
+        params: dict[str, Any] = {}
+        if hidden:
+            params["UpdateExpression"] = "SET profile_hidden = :hidden"
+            params["ExpressionAttributeValues"] = self._item({":hidden": True})
+        else:
+            params["UpdateExpression"] = "REMOVE profile_hidden"
+        try:
+            self._call(
+                "update_item",
+                conditional=True,
+                TableName=self.table_name,
+                Key={"id": {"S": persona_id}},
+                ConditionExpression="attribute_exists(id)",
+                **params,
+            )
+        except _ConditionFailed:
+            return False
+        return True
+
     def _batch_get(self, ids: Sequence[str]) -> dict[str, Persona]:
         keys: list[dict[str, Any]] = [{"id": {"S": i}} for i in ids]
         found: dict[str, Persona] = {}
@@ -296,6 +323,7 @@ class PersonaStore:
             avatar_path=data.get("avatar_path"),
             owner_sub=data.get("owner_sub") or None,
             shared_group_ids=frozenset(data.get("shared_group_ids") or ()),
+            profile_hidden=bool(data.get("profile_hidden", False)),
         )
 
     def _call(

@@ -55,6 +55,11 @@ from .components.source_file_catalog import SourceFileCatalog
 from .components.asset_delivery import AssetDelivery
 from .components.owner_directory import OWNER_UNKNOWN, OwnerDirectory
 from .components.participant_reader import ParticipantReader
+from .components.profile_visibility import (
+    can_see_profile,
+    ensure_profile_visible,
+    shown_to,
+)
 from .components.resource_lookup import ResourceLookup
 from .components.resource_sharing import ResourceSharing
 from .components.sharing_runtime import (
@@ -481,6 +486,26 @@ class PersonaManager:
             CodedError: ``PERSONA_NOT_FOUND`` when any is unreadable or missing
             LookupUnavailableError: The decision or the body read failed
         """
+        return self._read_for_use(principal, persona_ids)
+
+    def get_personas_shown_for_use(
+        self, principal: Principal, persona_ids: Sequence[str]
+    ) -> List[Persona]:
+        """
+        The participants of a discussion or interview as the reader may see them.
+
+        Same checks and errors as :meth:`get_personas_for_use`, but a hidden
+        profile comes back redacted for readers who cannot manage it. For
+        rendering only; the AI must get the bodies from
+        :meth:`get_personas_for_use`.
+        """
+        return [
+            shown_to(principal, p) for p in self._read_for_use(principal, persona_ids)
+        ]
+
+    def _read_for_use(
+        self, principal: Principal, persona_ids: Sequence[str]
+    ) -> List[Persona]:
         AccessPolicy.require(
             principal, Permission.AI_EXECUTE, resource_type=ResourceType.PERSONA
         )
@@ -553,7 +578,11 @@ class PersonaManager:
             # is shown instead (no second read for the count).
             total = None if truncated else len(ids)
             personas = self._readable(principal, ids)
-        matched = [p for p in personas if _matches(p, query)][:SEARCH_RESULT_LIMIT]
+        matched = [
+            p
+            for p in personas
+            if _matches(p, query, background=can_see_profile(principal, p))
+        ][:SEARCH_RESULT_LIMIT]
         return self._listing(
             principal,
             active,
@@ -575,7 +604,10 @@ class PersonaManager:
         for tab in (ListTab.MINE, ListTab.SHARED):
             tab_ids, _ = self._resource_sharing.collect_ids(principal, _PERSONA, tab)
             ids += tab_ids
-        personas = self._readable(principal, list(dict.fromkeys(ids)))
+        personas = [
+            shown_to(principal, p)
+            for p in self._readable(principal, list(dict.fromkeys(ids)))
+        ]
         if not search:
             return personas
         needle = search.lower()
@@ -593,6 +625,7 @@ class PersonaManager:
 
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when unreadable or missing
+            AccessDeniedError: The profile is hidden from the user (403)
             PersonaManagerError: When the persona cannot be read
         """
         persona = self._read_consistent(persona_id)
@@ -617,9 +650,11 @@ class PersonaManager:
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when the user cannot read it
                 (the owner name is never shown for an unreadable persona)
+            AccessDeniedError: The profile is hidden from the user (403)
         """
         target = self._target_of(persona, persona.id)
         AccessPolicy.ensure_readable(principal, target, ErrorCode.PERSONA_NOT_FOUND)
+        ensure_profile_visible(principal, persona)
         labels = self._owner_labels([persona])
         return PersonaDetail(
             persona=persona,
@@ -754,7 +789,7 @@ class PersonaManager:
         }
         return TabbedList(
             tab=active,
-            items=personas,
+            items=[shown_to(principal, p) for p in personas],
             next_cursor=next_cursor,
             counts=counts,
             show_all=sharing.effective_tab(principal, ListTab.ALL) is ListTab.ALL,
@@ -1926,6 +1961,9 @@ class PersonaManager:
         )
         assert found is not None
         persona = found
+        if not can_see_profile(principal, persona):
+            # The analysis is the source of the hidden profile
+            return None
         record_id = _advanced_record_id(persona.generation_context)
         archive = self._analysis_records
         if record_id is None or archive is None or not persona.owner_sub:
@@ -2044,8 +2082,10 @@ class PersonaManager:
 
         Raises:
             CodedError: ``PERSONA_NOT_FOUND`` when unreadable or missing
+            AccessDeniedError: The profile is hidden from the user (403)
         """
         persona, _ = self._readable_target(principal, persona_id)
+        ensure_profile_visible(principal, persona)
         return PersonaExport(
             filename=export_filename(persona.name),
             body=render_persona_markdown(persona),
@@ -2060,11 +2100,15 @@ def _advanced_record_id(context: Optional[Dict[str, Any]]) -> Optional[str]:
     return str(record_id) if record_id else None
 
 
-def _matches(persona: Persona, query: str) -> bool:
-    """Partial match on the name, occupation and background."""
+def _matches(persona: Persona, query: str, *, background: bool = True) -> bool:
+    """Partial match on the name, occupation and (when shown) background.
+
+    ``background`` is off for a hidden profile the reader cannot see, so a
+    search result never tells what the hidden background says.
+    """
     needle = query.strip().lower()
     return (
         needle in persona.name.lower()
         or needle in persona.occupation.lower()
-        or needle in persona.background.lower()
+        or (background and needle in persona.background.lower())
     )

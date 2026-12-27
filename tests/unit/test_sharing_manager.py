@@ -28,6 +28,7 @@ from src.models.errors import (
     LookupUnavailableError,
 )
 from tests.error_helpers import raises_code
+from tests.unit.test_sharing_manager_profile_hidden import PersonaBodies
 from tests.unit.test_resource_sharing import (
     ADMIN,
     DEPARTMENTS,
@@ -58,7 +59,7 @@ def departments() -> Mock:
 def manager(store, departments) -> SharingManager:
     sharing = ResourceSharing(store, departments, sleep=lambda _s: None)
     sharing.register(TABLE)
-    return SharingManager(resource_sharing=sharing)
+    return SharingManager(resource_sharing=sharing, persona_store=PersonaBodies(store))
 
 
 class TestResourceType:

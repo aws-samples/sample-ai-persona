@@ -1149,7 +1149,7 @@ registerBlock('BulkSelect', function() {
 // A department that starts selected or unselected toggles on each press (browser default). A department
 // that starts intermediate cycles selected -> unselected -> intermediate (original), and while intermediate
 // its department id is sent through the {name}_unchanged hidden input (the browser does not send an intermediate checkbox).
-// Saving is disabled until something changes, and groups that will be removed are announced with their count.
+// Saving is disabled until something changes (including [data-tracks-change] controls of the form), and groups that will be removed are announced with their count.
 // It does not know about Dialog (even when used inside one, this code only talks to the form).
 // -------------------------------------------------------------
 registerBlock('DepartmentPicker', function() {
@@ -1199,13 +1199,35 @@ registerBlock('DepartmentPicker', function() {
     function saveButtonsOf(picker) {
         // A section that saves more than the departments keeps its own button state
         if ('departmentFree' in picker.dataset) return [];
-        const form = picker.form || picker.closest('form');
+        const form = formOf(picker);
         return form ? Array.from(form.querySelectorAll('button[type="submit"], input[type="submit"]')) : [];
+    }
+
+    // Other controls of the form that save together with the departments:
+    // [data-tracks-change] counts as a change when its checked state differs from data-initial-checked,
+    // and [data-requires-department] is disabled while no department remains chosen (it then sends nothing)
+    function formOf(picker) {
+        return picker.form || picker.closest('form');
+    }
+
+    function extrasChanged(picker) {
+        const form = formOf(picker);
+        if (!form) return false;
+        return Array.from(form.querySelectorAll('[data-tracks-change]'))
+            .some((input) => !input.matches(':disabled') && input.checked !== (input.dataset.initialChecked === 'true'));
+    }
+
+    function syncRequiresDepartment(picker) {
+        const form = formOf(picker);
+        if (!form) return;
+        const anyChosen = optionsOf(picker).some((o) => stateOf(o) !== 'unchecked');
+        form.querySelectorAll('[data-requires-department]').forEach((node) => { node.disabled = !anyChosen; });
     }
 
     function refresh(picker) {
         const options = optionsOf(picker);
-        const changed = options.some((o) => stateOf(o) !== o.dataset.initial);
+        syncRequiresDepartment(picker);
+        const changed = options.some((o) => stateOf(o) !== o.dataset.initial) || extrasChanged(picker);
         saveButtonsOf(picker).forEach((button) => { button.disabled = !options.length || !changed; });
         const removing = picker.querySelector('[data-department-removing]');
         const text = removingText(picker);
@@ -1257,11 +1279,19 @@ registerBlock('DepartmentPicker', function() {
         } else if (target.closest('[data-department-confirm-back]')) {
             toggleConfirm(picker, false);
         } else if (target.closest('[data-department-confirm-ok]')) {
-            const form = picker.form || picker.closest('form');
+            const form = formOf(picker);
             picker.querySelector('[data-department-confirm]').hidden = true;
             picker.dataset.confirmed = 'true';
             if (form) form.requestSubmit();
         }
+    });
+
+    document.addEventListener('change', function(evt) {
+        const target = evt.target instanceof Element ? evt.target : null;
+        if (!target || !target.matches('[data-tracks-change]')) return;
+        const form = target.closest('form');
+        const picker = form && form.querySelector(PICKER);
+        if (picker) refresh(picker);
     });
 
     // Insert the confirmation before submit (stop it in the capture phase, before htmx receives the form's submit)

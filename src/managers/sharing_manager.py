@@ -15,12 +15,14 @@ The decisions themselves are ``ResourceSharing``'s (and ``AccessPolicy``'s).
 import logging
 import re
 from dataclasses import dataclass, replace
-from typing import Callable, Iterable, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Sequence, TypeVar
 
 from ..models.authz import AccessTarget, Principal, ResourceType
 from ..models.errors import CodedError, ErrorCode
 from ..models.sharing import BulkShareFailure, ShareDialogView, SharingTable
 from ..services.service_factory import service_factory
+from .components.access_policy import AccessPolicy
+from .components.profile_visibility import persona_target
 from .components.resource_sharing import (
     MAX_TARGETS,
     VANISHED_LABEL,
@@ -90,13 +92,20 @@ class ShareSaveResult:
 class SharingManager:
     """The share dialog and the share saves for every registered type."""
 
-    def __init__(self, resource_sharing: ResourceSharing | None = None) -> None:
+    def __init__(
+        self,
+        resource_sharing: ResourceSharing | None = None,
+        persona_store: Any = None,
+    ) -> None:
         """Create the manager.
 
         Args:
             resource_sharing: The sharing component. The per-task instance
                 shared with the other Managers when omitted.
+            persona_store: Persona bodies, for the "hide profile details"
+                setting (the singleton on first use when omitted).
         """
+        self._persona_store = persona_store
         if resource_sharing is None:
             resource_sharing = shared_parts(
                 lambda: build_sharing_parts(
@@ -138,11 +147,17 @@ class SharingManager:
         """
         table = self._table(resource_type)
         self._require_valid_id(table, resource_id)
-        return self._guard(
+        view = self._guard(
             lambda: self._resource_sharing.dialog_state(
                 principal, table.resource_type, [resource_id], bulk=False
             )
         )
+        if table.resource_type is not ResourceType.PERSONA:
+            return view
+        persona = self._guard(lambda: self._personas.get(resource_id, consistent=True))
+        if persona is None:
+            raise CodedError("persona vanished", code=table.not_found)
+        return replace(view, profile_hidden=persona.profile_hidden)
 
     def bulk_dialog(
         self, principal: Principal, resource_type: str, resource_ids: Sequence[str]
@@ -175,8 +190,16 @@ class SharingManager:
         selected: Iterable[str],
         unchanged: Iterable[str],
         initial: Iterable[str],
+        profile_hidden: bool | None = None,
     ) -> ShareSaveResult:
         """Save the shares of one target.
+
+        Args:
+            profile_hidden: For a persona, the "hide profile details"
+                setting; ``None`` leaves it as it is, and so does a save that
+                chooses no department. Hiding is written before the
+                shares and showing after them, so neither a moment of the
+                save nor a failed save shows details the owner chose to hide.
 
         Raises:
             CodedError: The type's NOT_FOUND, sharing validation / capacity
@@ -185,14 +208,28 @@ class SharingManager:
         """
         table = self._table(resource_type)
         self._require_valid_id(table, resource_id)
+        chosen = list(selected)
 
         def run() -> ShareSaveResult:
             change = self._resource_sharing.build_change(
-                principal, selected=selected, unchanged=unchanged, initial=initial
+                principal, selected=chosen, unchanged=unchanged, initial=initial
             )
+            # The setting only means something toward the departments chosen here, so a
+            # save that chooses none leaves it as it is (the dialog disables it too)
+            applies = (
+                profile_hidden is not None
+                and chosen
+                and table.resource_type is ResourceType.PERSONA
+            )
+            # Hiding goes first and showing goes last, so a failure on either side
+            # leaves the profile hidden rather than shown
+            if applies and profile_hidden:
+                self._set_profile_hidden(principal, table, resource_id, True)
             self._resource_sharing.update_shares(
                 principal, AccessTarget(table.resource_type, resource_id), change
             )
+            if applies and profile_hidden is False:
+                self._set_profile_hidden(principal, table, resource_id, False)
             return ShareSaveResult(table.resource_type, 1, (resource_id,))
 
         return self._guard(run)
@@ -243,6 +280,39 @@ class SharingManager:
         return self._guard(run)
 
     # --- helpers --------------------------------------------------------------------
+
+    @property
+    def _personas(self) -> Any:
+        if self._persona_store is None:
+            self._persona_store = service_factory.get_persona_store()
+        return self._persona_store
+
+    def _set_profile_hidden(
+        self,
+        principal: Principal,
+        table: SharingTable,
+        persona_id: str,
+        hidden: bool,
+    ) -> None:
+        """Write the setting of a persona the user manages, when it changes.
+
+        Raises:
+            CodedError: ``PERSONA_NOT_FOUND`` when unreadable, missing or
+                deleted before the write.
+            AccessDeniedError: Readable but not manageable.
+        """
+        persona = self._personas.get(persona_id, consistent=True)
+        target = (
+            AccessTarget.missing(table.resource_type, persona_id)
+            if persona is None
+            else persona_target(persona)
+        )
+        AccessPolicy.ensure_manageable(principal, target, table.not_found)
+        assert persona is not None
+        if persona.profile_hidden == hidden:
+            return
+        if not self._personas.update_profile_hidden(persona_id, hidden):
+            raise CodedError("persona vanished", code=table.not_found)
 
     @staticmethod
     def _require_valid_id(table: SharingTable, resource_id: str) -> None:

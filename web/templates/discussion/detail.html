@@ -123,7 +123,7 @@
                         <div class="min-w-0">
                             <h3 class="font-semibold text-gray-900 text-lg truncate">{{ (persona.name if persona else participant.display_name) or "名前なし" }}</h3>
                             {%- if persona %}
-                            <p class="text-sm text-blue-700 font-medium truncate">{{ persona.occupation }} / {{ persona.age }}歳</p>
+                            <p class="text-sm text-blue-700 font-medium truncate">{{ persona.occupation }}{% if not persona.profile_redacted %} / {{ persona.age }}歳{% endif %}</p>
                             {%- endif %}
                             {%- if participant.status == "no_access" %}
                             <p class="mt-1">{{ status_label("参照権限なし") }}</p>
@@ -132,11 +132,11 @@
                             {%- endif %}
                         </div>
                     </div>
-                    {%- if participant.linkable %}
+                    {%- if participant.linkable and not (persona and persona.profile_redacted) %}
                     <a href="/persona/{{ participant.persona_id }}" class="text-xs text-gray-700 hover:text-blue-600 flex-shrink-0">詳細</a>
                     {%- endif %}
                 </div>
-                {%- if persona %}
+                {%- if persona and not persona.profile_redacted %}
                 <p class="text-sm text-gray-700 mt-2 line-clamp-2">{{ persona.background[:100] }}{% if persona.background|length > 100 %}...{% endif %}</p>
                 {%- endif %}
                 {% if discussion.mode in ('agent', 'interview') %}

@@ -32,7 +32,7 @@ from typing import Any, Dict, Generator, List, Optional
 from ..config import config
 from ..models.authz import Permission, Principal, ResourceType
 from ..models.discussion import Discussion, DiscussionView, DocumentRef
-from ..models.errors import CodedError, ErrorCode
+from ..models.errors import CodedError, ErrorCode, ParticipantNotFoundError
 from ..models.insight import Insight
 from ..models.insight_category import InsightCategory
 from ..models.message import Message
@@ -583,7 +583,7 @@ class DiscussionManager:
         """
         self._require_ai(principal)
         view = self._discussion_records.get_manageable(principal, discussion_id)
-        insights = self._generate_insights(view, categories)
+        insights = self._generate_insights(principal, view, categories)
         updated = self._discussion_records.update_insights(
             principal, discussion_id, insights
         )
@@ -605,7 +605,10 @@ class DiscussionManager:
         self._discussion_records.ensure_manageable(principal, discussion_id)
 
     def _generate_insights(
-        self, view: DiscussionView, categories: Optional[List[InsightCategory]]
+        self,
+        principal: Principal,
+        view: DiscussionView,
+        categories: Optional[List[InsightCategory]],
     ) -> List[Insight]:
         from .shared.insight_utils import generate_insights
 
@@ -614,9 +617,8 @@ class DiscussionManager:
                 f"discussion has {len(view.messages)} messages, minimum is 2",
                 code=ErrorCode.DISCUSSION_RESULT_INVALID,
             )
+        personas = self._profiles_for_ai(principal, view)
         try:
-            # Only participants the reader can still read carry a profile
-            personas = [p.persona for p in view.participants if p.persona is not None]
             insights = generate_insights(
                 view.messages,
                 view.discussion.topic,
@@ -636,6 +638,24 @@ class DiscussionManager:
                 code=ErrorCode.DISCUSSION_INSIGHT_GENERATION_FAILED,
             )
         return insights
+
+    def _profiles_for_ai(
+        self, principal: Principal, view: DiscussionView
+    ) -> List[Persona]:
+        """The full profiles of the participants the reader can still read.
+
+        The view's bodies are for display and come back redacted when the owner
+        hid the profile, so they are read again: the AI gets the whole profile.
+        """
+        readable = [p.persona_id for p in view.participants if p.status == "readable"]
+        if not readable:
+            return []
+        try:
+            return self._participant_reader.read_for_use(principal, readable)
+        except ParticipantNotFoundError:
+            # It became unreadable between the reads; go on without the profiles
+            self.logger.info("Insights: a participant became unreadable")
+            return []
 
     def get_default_categories(self) -> List[Dict[str, Any]]:
         """Get the default insight categories."""

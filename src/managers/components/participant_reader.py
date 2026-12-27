@@ -31,6 +31,7 @@ from ...models.errors import (
     ParticipantNotFoundError,
 )
 from ...models.persona import Persona
+from .profile_visibility import shown_to
 from .access_policy import AccessPolicy
 from .resource_lookup import ResourceLookup
 
@@ -145,7 +146,8 @@ class ParticipantReader:
 
         Unreadable and deleted participants' bodies are never read.
         The bodies are display-only: when their batch read fails the states
-        are still returned with no bodies.
+        are still returned with no bodies, and a hidden profile comes back
+        redacted for readers who cannot manage it.
 
         Raises:
             LookupUnavailableError: The decision columns could not be read.
@@ -160,7 +162,10 @@ class ParticipantReader:
             # Display only, so still return the participants' states even if the bodies cannot be read
             logger.warning("Reading participant bodies failed: %s", type(e).__name__)
             return statuses, {}
-        return statuses, {pid: bodies[pid] for pid in readable if pid in bodies}
+        # The cards follow the owner's choice to hide the profile details
+        return statuses, {
+            pid: shown_to(principal, bodies[pid]) for pid in readable if pid in bodies
+        }
 
 
 def _status(principal: Principal, target: AccessTarget) -> str:
