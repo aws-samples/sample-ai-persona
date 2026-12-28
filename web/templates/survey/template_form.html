@@ -422,6 +422,9 @@ function templateForm() {
                 if (data.context && !this.context.trim()) {
                     this.context = data.context;
                     contextMsg = '\n「アンケートの前提」に下書きを入れました。事実と違うところがないか確認してください。';
+                } else if (data.context) {
+                    // The questions do not repeat the drafted premise, so one of them may rely on a missing fact
+                    contextMsg = '\n「アンケートの前提」は入力済みのため変更していません。質問に必要な説明が入っているか確認してください。';
                 }
                 const summary = data.summary ? `\n（${data.summary}）` : '';
                 this.aiMessages.push({

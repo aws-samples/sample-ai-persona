@@ -658,7 +658,7 @@ def test_draft_fills_a_blank_context_and_says_so(
     assert "アンケートの前提" in message
 
 
-def test_draft_keeps_the_context_the_user_wrote(
+def test_draft_keeps_the_context_the_user_wrote_and_says_so(
     ui: UiHarness, screen_client: Any
 ) -> None:
     ui.load_screen(screen_client, "/survey/templates/new")
@@ -667,7 +667,7 @@ def test_draft_keeps_the_context_the_user_wrote(
     message = _draft_with_ai(ui, {"context": "AIの前提"})
 
     assert _context_field(ui).input_value() == "自分で書いた前提"
-    assert "アンケートの前提" not in message
+    assert "アンケートの前提" in message
 
 
 @pytest.mark.parametrize("draft", [{"context": ""}, {}])
