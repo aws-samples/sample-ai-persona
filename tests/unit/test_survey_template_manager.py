@@ -10,6 +10,7 @@ import pytest
 
 from src.managers.survey_template_manager import (
     MAX_TEMPLATE_BYTES,
+    MAX_TEMPLATE_CONTEXT_LENGTH,
     SurveyTemplateManager,
     SurveyTemplateManagerError,
     SurveyTemplateValidationError,
@@ -253,6 +254,109 @@ class TestCreateTemplate:
         bad_q = [Question.create_multiple_choice("Q", ["一つだけ"])]
         with pytest.raises(SurveyTemplateValidationError):
             mgr.create_template(MEMBER_A, "名前", bad_q)
+
+
+class TestTemplateContext:
+    """The premise shared by all questions: normalized, then checked, then stored."""
+
+    def _context(self, world: SurveyWorld, template_id: str) -> str:
+        stored = world.template_store.get(template_id, consistent=True)
+        assert stored is not None
+        return stored.context
+
+    def test_create_stores_it(self, mgr, survey_world, sample_questions):
+        template = mgr.create_template(
+            MEMBER_A, "前提つき", sample_questions, context="微糖の缶コーヒー"
+        )
+        assert template.context == "微糖の缶コーヒー"
+        assert self._context(survey_world, template.id) == "微糖の缶コーヒー"
+
+    @pytest.mark.parametrize(
+        ("typed", "stored"),
+        [
+            ("  商品の説明\r\n\r\n場面\r\n", "商品の説明\n\n場面"),
+            ("一行目\r二行目", "一行目\n二行目"),
+            ("a\x00b\x1bc\x7fd\x85e", "abcde"),
+            ("項目\t値", "項目\t値"),
+            (" \r\n\t\x00 ", ""),
+        ],
+        ids=["crlf", "cr", "control-characters", "tab-stays", "blank"],
+    )
+    def test_line_ends_and_control_characters_are_normalized(
+        self, mgr, survey_world, sample_questions, typed, stored
+    ):
+        template = mgr.create_template(
+            MEMBER_A, "前提つき", sample_questions, context=typed
+        )
+        assert self._context(survey_world, template.id) == stored
+
+    def test_the_limit_counts_a_line_break_once(
+        self, mgr, survey_world, sample_questions
+    ):
+        """Browsers count LF in maxlength but submit CRLF."""
+        lines = ["あ" * 99] * (MAX_TEMPLATE_CONTEXT_LENGTH // 100)
+        text = "\n".join(lines) + "い"
+        assert len(text) == MAX_TEMPLATE_CONTEXT_LENGTH
+
+        template = mgr.create_template(
+            MEMBER_A, "上限", sample_questions, context=text.replace("\n", "\r\n")
+        )
+
+        assert self._context(survey_world, template.id) == text
+
+    def test_too_long_on_create_writes_nothing(
+        self, mgr, survey_world, sample_questions
+    ):
+        with raises_code(
+            SurveyTemplateValidationError,
+            ErrorCode.SURVEY_TEMPLATE_CONTEXT_TOO_LONG,
+            max_length=MAX_TEMPLATE_CONTEXT_LENGTH,
+        ):
+            mgr.create_template(
+                MEMBER_A,
+                "長い",
+                sample_questions,
+                context="あ" * (MAX_TEMPLATE_CONTEXT_LENGTH + 1),
+            )
+        assert (
+            survey_world.client.scan(TableName=survey_world.templates_table)["Count"]
+            == 0
+        )
+
+    def test_too_long_on_update_changes_nothing(
+        self, mgr, survey_world, sample_questions
+    ):
+        template = mgr.create_template(
+            MEMBER_A, "元", sample_questions, context="元の前提"
+        )
+        before = _stored(survey_world, template.id)
+        with raises_code(
+            SurveyTemplateValidationError,
+            ErrorCode.SURVEY_TEMPLATE_CONTEXT_TOO_LONG,
+        ):
+            mgr.update_template(
+                MEMBER_A,
+                template.id,
+                "新",
+                sample_questions,
+                context="あ" * (MAX_TEMPLATE_CONTEXT_LENGTH + 1),
+            )
+        assert _stored(survey_world, template.id) == before
+
+    def test_update_replaces_and_clears_it(self, mgr, survey_world, sample_questions):
+        template = mgr.create_template(
+            MEMBER_A, "元", sample_questions, context="元の前提"
+        )
+
+        mgr.update_template(
+            MEMBER_A, template.id, "元", sample_questions, context=" 新しい前提\r\n"
+        )
+        assert self._context(survey_world, template.id) == "新しい前提"
+
+        mgr.update_template(
+            MEMBER_A, template.id, "元", sample_questions, context=" \r\n "
+        )
+        assert "context" not in _stored(survey_world, template.id)
 
 
 # =============================================================================

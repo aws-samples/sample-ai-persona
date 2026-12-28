@@ -276,6 +276,9 @@ _CATALOG: dict[ErrorCode, str] = {
     ErrorCode.SURVEY_TEMPLATE_TOO_LARGE: (
         "テンプレートの内容が大きすぎます。質問や選択肢の数・長さを減らしてください"
     ),
+    ErrorCode.SURVEY_TEMPLATE_CONTEXT_TOO_LONG: (
+        "アンケートの前提は{max_length}文字以内で入力してください"
+    ),
     ErrorCode.SURVEY_REPORT_TOO_LARGE: (
         "レポートが大きすぎて保存できません。時間をおいて再度生成してください"
     ),
