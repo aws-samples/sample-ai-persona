@@ -6,7 +6,7 @@ writes it, together with ``ResourceShares``.
 
 - A new template is written only when the ``id`` does not exist yet, and
   never with shares.
-- An edit writes only the name, questions, images and ``updated_at``;
+- An edit writes only the name, questions, images, context and ``updated_at``;
 the owner, the shares and ``created_at`` stay.
 - Batch reads are strongly consistent; unprocessed keys are read again and
   are never silently dropped.
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 BATCH_LIMIT = 100
 #: Re-reads of ``UnprocessedKeys`` before giving up.
 UNPROCESSED_REREADS = 3
+#: Content columns that exist only while they have a value.
+OPTIONAL_CONTENT = ("images", "context")
 
 
 class SurveyTemplateStoreError(CodedError):
@@ -121,9 +123,9 @@ class SurveyTemplateStore:
         return found
 
     def update_content(self, template: SurveyTemplate) -> bool:
-        """Write only the name, questions, images and ``updated_at``.
+        """Write only the name, questions, images, context and ``updated_at``.
 
-        Images taken off entirely remove the column.
+        Images taken off entirely, or a cleared context, remove the column.
 
         Returns:
             ``False`` when the template does not exist (nothing is created).
@@ -134,14 +136,18 @@ class SurveyTemplateStore:
             "questions": data["questions"],
             "updated_at": data["updated_at"],
         }
-        if data.get("images"):
-            fields["images"] = data["images"]
+        cleared = []
+        for column in OPTIONAL_CONTENT:
+            if column in data:
+                fields[column] = data[column]
+            else:
+                cleared.append(column)
         names = {f"#f{i}": column for i, column in enumerate(fields)}
         values = {f":f{i}": value for i, value in enumerate(fields.values())}
         expression = "SET " + ", ".join(f"{n} = {v}" for n, v in zip(names, values))
-        if "images" not in fields:
-            names["#images"] = "images"
-            expression += " REMOVE #images"
+        if cleared:
+            names.update({f"#{column}": column for column in cleared})
+            expression += " REMOVE " + ", ".join(f"#{column}" for column in cleared)
         try:
             self._call(
                 "update_item",

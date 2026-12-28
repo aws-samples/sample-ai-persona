@@ -428,7 +428,10 @@ class SurveyTemplateManager:
         self._ensure_manageable(principal, template_id)
         existing = self._body(template_id)
         updated = existing.edited(
-            name=name.strip(), questions=questions, images=images or []
+            name=name.strip(),
+            questions=questions,
+            images=images or [],
+            context=existing.context,
         )
         self._check_size(updated)
         kept = {img.file_path for img in images or []}

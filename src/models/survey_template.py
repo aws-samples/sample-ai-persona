@@ -136,7 +136,8 @@ class SurveyTemplate:
 
     ``owner_sub`` is its creator (absent for templates created before owners
     were recorded); ``shared_group_ids`` are the departments it is shared with,
-    written only by ``ResourceSharing``.
+    written only by ``ResourceSharing``. ``context`` is the premise shared by
+    all questions (product description, usage scene); empty means there is none.
     """
 
     id: str
@@ -147,6 +148,7 @@ class SurveyTemplate:
     images: List[TemplateImage] = field(default_factory=list)
     owner_sub: Optional[str] = None
     shared_group_ids: frozenset[str] = field(default_factory=frozenset)
+    context: str = ""
 
     @classmethod
     def create_new(
@@ -154,6 +156,7 @@ class SurveyTemplate:
         name: str,
         questions: List[Question],
         images: Optional[List[TemplateImage]] = None,
+        context: str = "",
     ) -> "SurveyTemplate":
         """Create a new SurveyTemplate with auto-generated ID and timestamps."""
         now = datetime.now()
@@ -164,6 +167,7 @@ class SurveyTemplate:
             created_at=now,
             updated_at=now,
             images=images or [],
+            context=context,
         )
 
     def owned_by(self, owner_sub: str) -> "SurveyTemplate":
@@ -175,14 +179,20 @@ class SurveyTemplate:
         name: str,
         questions: List[Question],
         images: List[TemplateImage],
+        context: str,
         now: Optional[datetime] = None,
     ) -> "SurveyTemplate":
-        """Return the edited template; owner, shares and ``created_at`` stay."""
+        """Return the edited template; owner, shares and ``created_at`` stay.
+
+        ``context`` has no default, so that a caller that forgets it fails
+        instead of clearing the stored premise.
+        """
         return replace(
             self,
             name=name,
             questions=list(questions),
             images=list(images),
+            context=context,
             updated_at=now or datetime.now(),
         )
 
@@ -201,6 +211,8 @@ class SurveyTemplate:
             d["owner_sub"] = self.owner_sub
         if self.shared_group_ids:
             d["shared_group_ids"] = sorted(self.shared_group_ids)
+        if self.context:
+            d["context"] = self.context
         return d
 
     @classmethod
@@ -215,4 +227,5 @@ class SurveyTemplate:
             images=[TemplateImage.from_dict(img) for img in data.get("images", [])],
             owner_sub=str(data["owner_sub"]) if data.get("owner_sub") else None,
             shared_group_ids=frozenset(data.get("shared_group_ids") or ()),
+            context=str(data.get("context") or ""),
         )

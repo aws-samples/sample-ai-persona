@@ -240,13 +240,52 @@ class TestSurveyTemplateOwnership:
             }
         )
         edited = template.edited(
-            name="新しい名前", questions=[Question.create_free_text("Q2")], images=[]
+            name="新しい名前",
+            questions=[Question.create_free_text("Q2")],
+            images=[],
+            context="",
         )
         assert edited.name == "新しい名前"
         assert edited.owner_sub == "user-a"
         assert edited.shared_group_ids == frozenset({"sales"})
         assert edited.created_at == template.created_at
         assert edited.updated_at >= template.updated_at
+
+
+class TestTemplateContext:
+    """The premise shared by all questions (empty means there is none)."""
+
+    def _template(self, context: str = "") -> SurveyTemplate:
+        return SurveyTemplate.create_new(
+            name="t", questions=[Question.create_free_text("Q")], context=context
+        )
+
+    def test_roundtrip_keeps_the_context(self):
+        template = self._template("微糖の缶コーヒー\n朝の通勤中")
+        restored = SurveyTemplate.from_dict(template.to_dict())
+        assert restored.context == "微糖の缶コーヒー\n朝の通勤中"
+
+    def test_an_empty_context_is_not_stored(self):
+        assert "context" not in self._template().to_dict()
+
+    def test_a_template_saved_without_the_field_reads_as_empty(self):
+        template = SurveyTemplate.from_dict(_legacy_template_dict())
+        assert template.context == ""
+
+    @pytest.mark.parametrize("new_context", ["新しい前提", ""])
+    def test_edited_replaces_the_context(self, new_context):
+        template = self._template("元の前提")
+        edited = template.edited(
+            name="t", questions=template.questions, images=[], context=new_context
+        )
+        assert edited.context == new_context
+        assert template.context == "元の前提"
+
+    def test_editing_without_saying_what_the_context_is_is_refused(self):
+        """Leaving it out must not drop the stored premise unnoticed."""
+        template = self._template("元の前提")
+        with pytest.raises(TypeError):
+            template.edited(name="t", questions=template.questions, images=[])
 
 
 class TestTemplateSnapshot:
@@ -277,6 +316,24 @@ class TestTemplateSnapshot:
             name="t", questions=[Question.create_free_text("Q")]
         )
         assert "images" not in TemplateSnapshot.from_template(template).to_dict()
+
+    def test_copies_and_restores_the_context(self):
+        template = SurveyTemplate.create_new(
+            name="t",
+            questions=[Question.create_free_text("Q")],
+            context="微糖の缶コーヒー",
+        )
+        snapshot = TemplateSnapshot.from_template(template)
+        assert snapshot.context == "微糖の缶コーヒー"
+        assert TemplateSnapshot.from_dict(snapshot.to_dict()) == snapshot
+
+    def test_a_snapshot_saved_without_the_context_reads_as_empty(self):
+        template = SurveyTemplate.create_new(
+            name="t", questions=[Question.create_free_text("Q")]
+        )
+        data = TemplateSnapshot.from_template(template).to_dict()
+        assert "context" not in data
+        assert TemplateSnapshot.from_dict(data).context == ""
 
     def test_from_dict_converts_decimal_scale_values(self):
         from decimal import Decimal
