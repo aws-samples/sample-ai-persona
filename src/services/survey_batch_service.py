@@ -9,11 +9,13 @@ Reads and writes to S3 are done by the Manager layer; this Service only does pur
 
 import io
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import duckdb
 import polars as pl
@@ -113,9 +115,22 @@ class SurveyBatchService:
 
     _CACHE_TTL_SECONDS: int = 300
 
-    def __init__(self, bucket_name: str, region_name: str) -> None:
+    def __init__(
+        self,
+        bucket_name: str,
+        region_name: str,
+        memory_limit_mb: int = 1024,
+        threads: int = 2,
+    ) -> None:
         self.bucket_name = bucket_name
         self.region_name = region_name
+        self.memory_limit_mb = memory_limit_mb
+        self.threads = threads
+        # Spilled rows are persona data: this directory is readable by the owner only,
+        # and is removed with the service.
+        self._spill_root = tempfile.TemporaryDirectory(
+            prefix="duckdb-", ignore_cleanup_errors=True
+        )
         self._parquet_s3_uri: Optional[str] = None
         self._duckdb_conns: Dict[str, duckdb.DuckDBPyConnection] = {}
         self._filter_values_cache: Dict[
@@ -142,8 +157,6 @@ class SurveyBatchService:
 
         try:
             from datasets import load_dataset
-            import tempfile
-            import os
 
             logger.info(f"Downloading dataset from Hugging Face: {DATASET_NAME}")
             dataset = load_dataset(DATASET_NAME, split="train")
@@ -217,9 +230,6 @@ class SurveyBatchService:
                 pl.Series("uuid", [str(uuid.uuid4()) for _ in range(len(df))])
             )
 
-        import tempfile
-        import os
-
         with tempfile.TemporaryDirectory() as tmpdir:
             parquet_path = os.path.join(tmpdir, "data.parquet")
             df.write_parquet(parquet_path)
@@ -244,6 +254,21 @@ class SurveyBatchService:
         """Discard the DuckDB connection and filter cache for the given datasource."""
         self._duckdb_conns.pop(datasource, None)
         self._filter_values_cache.pop(datasource, None)
+
+    def _connect(self) -> duckdb.DuckDBPyConnection:
+        """Open an in-memory DuckDB with bounded memory that spills to disk.
+
+        These settings belong to the database, so every ``cursor()`` shares them.
+        The spill directory must be given: the default is ``.tmp`` under the working
+        directory, which the container's user cannot write to. Each connection has its
+        own, because the names of the spill files are the same in every database.
+        """
+        conn = duckdb.connect(":memory:")
+        spill_dir = os.path.join(self._spill_root.name, uuid.uuid4().hex)
+        conn.execute("SET memory_limit = $1;", [f"{self.memory_limit_mb}MiB"])
+        conn.execute("SET threads = $1;", [self.threads])
+        conn.execute("SET temp_directory = $1;", [spill_dir])
+        return conn
 
     def _get_duckdb_conn(
         self, datasource: str = "nemotron"
@@ -279,7 +304,7 @@ class SurveyBatchService:
                 code=ErrorCode.SURVEY_OPERATION_FAILED,
             )
 
-        conn = duckdb.connect(":memory:")
+        conn = self._connect()
         # httpfs is built in at container build time. To avoid run-time downloads,
         # autoinstall/autoload are disabled and only LOAD is done (no INSTALL;
         # in environments where it is not built in, fail fast at LOAD).
@@ -421,14 +446,28 @@ class SurveyBatchService:
         filters: Dict[str, Any],
         count: int,
         datasource: str = "nemotron",
+        columns: Optional[Sequence[str]] = None,
     ) -> pl.DataFrame:
-        """Run filtering and sampling in a single query inside DuckDB SQL."""
-        where_sql, params, param_idx = self._build_where_clause(filters)
+        """Randomly pick up to ``count`` personas that match the filters.
+
+        Uses reservoir sampling because ``ORDER BY random() LIMIT n`` needs about ten
+        times the memory for 10,000 of the 1,000,000 Nemotron personas.
+
+        Args:
+            filters: Conditions on the persona attributes.
+            count: Number of personas; fewer are returned when fewer match.
+            datasource: ``nemotron`` or ``custom:{id}``.
+            columns: Columns to read; ones the data does not have are ignored.
+                ``None`` reads every column.
+        """
+        where_sql, params, _ = self._build_where_clause(filters)
+        select_sql = "*" if columns is None else self._select_list(columns, datasource)
+        # The filter goes in a subquery because DuckDB samples before the WHERE of the
+        # same level. The sample size cannot be a bound parameter.
         sql = (
-            f"SELECT * FROM personas WHERE {where_sql} "
-            f"ORDER BY random() LIMIT ${param_idx}"
+            f"SELECT * FROM (SELECT {select_sql} FROM personas WHERE {where_sql}) "
+            f"USING SAMPLE reservoir({int(count)} ROWS)"
         )
-        params.append(count)
 
         result = self._query_duckdb(sql, params, datasource=datasource)
         logger.info(
@@ -436,6 +475,13 @@ class SurveyBatchService:
             f"(requested: {count}, filters: {filters})"
         )
         return result
+
+    def _select_list(self, columns: Sequence[str], datasource: str) -> str:
+        """Quote the columns the data has (custom names come from the user's CSV)."""
+        described = self._query_duckdb("DESCRIBE personas", datasource=datasource)
+        present = set(described["column_name"].to_list())
+        names = [c for c in dict.fromkeys(columns) if c in present]
+        return ", ".join('"' + n.replace('"', '""') + '"' for n in names) or "*"
 
     def get_available_filter_values(
         self, datasource: str = "nemotron"
@@ -853,7 +899,7 @@ class SurveyBatchService:
         Returns:
             (total_count, column_names, rows)
         """
-        conn = duckdb.connect(":memory:")
+        conn = self._connect()
         try:
             if s3_path.startswith("s3://"):
                 # httpfs is built in at build time. To avoid run-time downloads only LOAD is done

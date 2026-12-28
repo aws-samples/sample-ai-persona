@@ -740,7 +740,10 @@ class SurveyRunManager:
             return self._runner.read_personas(survey.id)
         self._personas.ensure_dataset(ref.value, SurveyRunError)
         sampled = self._batch.filter_and_sample_personas(
-            survey.filters or {}, survey.persona_count, datasource=ref.value
+            survey.filters or {},
+            survey.persona_count,
+            datasource=ref.value,
+            columns=_wanted_columns(extra_columns),
         )
         # The data may change between accepting and starting
         SurveyPersonaSource.require_enough(len(sampled), survey.filters, SurveyRunError)
@@ -1044,13 +1047,18 @@ def _failure_of(error: BaseException) -> FailureClass:
     return failure if isinstance(failure, FailureClass) else FailureClass.TRANSIENT
 
 
+def _wanted_columns(extra_columns: Optional[list[dict[str, str]]]) -> list[str]:
+    """``uuid``, the CSV attributes and the prompt's columns."""
+    wanted = ["uuid", *PERSONA_ATTRIBUTE_COLUMNS, *PERSONA_PROFILE_COLUMNS]
+    wanted += [c.get("csv_column", "") for c in extra_columns or []]
+    return list(dict.fromkeys(wanted))
+
+
 def _kept_columns(
     sampled: pl.DataFrame, extra_columns: Optional[list[dict[str, str]]]
 ) -> pl.DataFrame:
-    """``uuid``, the CSV attributes and the prompt's columns, in sampling order."""
-    wanted = ["uuid", *PERSONA_ATTRIBUTE_COLUMNS, *PERSONA_PROFILE_COLUMNS]
-    wanted += [c.get("csv_column", "") for c in extra_columns or []]
-    kept = [c for c in dict.fromkeys(wanted) if c in sampled.columns]
+    """The wanted columns the data has, in sampling order, with a text ``uuid``."""
+    kept = [c for c in _wanted_columns(extra_columns) if c in sampled.columns]
     return sampled.select(kept).with_columns(pl.col("uuid").cast(pl.Utf8))
 
 

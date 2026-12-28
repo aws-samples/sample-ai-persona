@@ -6,6 +6,8 @@ that goes to the network (Hugging Face load_dataset) is replaced.
 """
 
 import io
+import os
+import tempfile
 
 import duckdb
 import polars as pl
@@ -131,6 +133,110 @@ class TestFilterAndSample:
         df = svc.filter_and_sample_personas({"職業": "e_g"}, count=100)
         # "e_g" would match the "eng" in "software engineer"
         assert df.is_empty()
+
+
+class TestSampledColumns:
+    def test_only_the_requested_columns_are_returned_in_order(self, svc):
+        df = svc.filter_and_sample_personas(
+            {"性別": "女"}, count=10, columns=["persona", "uuid"]
+        )
+        # The filter column need not be among the returned ones
+        assert df.columns == ["persona", "uuid"]
+        assert sorted(df["uuid"].to_list()) == ["u1", "u2", "u4"]
+
+    def test_columns_missing_from_the_data_are_ignored(self, svc):
+        """Custom data may lack any of the standard columns."""
+        df = svc.filter_and_sample_personas(
+            {}, count=2, columns=["uuid", "country", "uuid", ""]
+        )
+        assert df.columns == ["uuid"]
+
+    def test_no_columns_returns_every_column(self, svc):
+        assert svc.filter_and_sample_personas({}, count=1).columns == _PERSONAS.columns
+
+    def test_column_names_from_a_csv_are_quoted(self, tmp_path):
+        """Custom column names are user input: quotes and spaces are part of the name."""
+        names = ['a "b" c', "x FROM y; --", "趣味"]
+        df = pl.DataFrame({"uuid": ["u0"], **{n: [n] for n in names}})
+        svc = _service_over(df, tmp_path)
+        got = svc.filter_and_sample_personas({}, count=1, columns=["uuid", *names])
+        assert got.to_dicts() == df.to_dicts()
+
+
+class TestSampleSizeAfterFilter:
+    @pytest.mark.parametrize(("count", "expected"), [(50, 50), (5_000, 1_000)])
+    def test_filter_applies_before_sampling(self, tmp_path, count, expected):
+        """DuckDB samples before WHERE at the same level, which would return too few."""
+        df = pl.DataFrame(
+            {
+                "uuid": [f"u{i}" for i in range(100_000)],
+                "sex": ["女" if i % 100 == 0 else "男" for i in range(100_000)],
+            }
+        )
+        svc = _service_over(df, tmp_path)
+        got = svc.filter_and_sample_personas({"性別": "女"}, count=count)
+        assert len(got) == expected
+        assert got["uuid"].n_unique() == expected
+        assert set(got["sex"]) == {"女"}
+
+
+class TestResourceLimits:
+    @staticmethod
+    def _settings(conn):
+        return conn.execute(
+            "SELECT current_setting('memory_limit'), current_setting('threads'), "
+            "current_setting('temp_directory')"
+        ).fetchone()
+
+    def test_limits_apply_to_every_cursor(self):
+        svc = SurveyBatchService("bucket", "r", memory_limit_mb=256, threads=1)
+        memory, threads, _ = self._settings(svc._connect().cursor())
+        assert memory == "256.0 MiB"
+        assert threads == 1
+
+    def test_each_connection_spills_to_its_own_writable_directory(self):
+        """The working directory is read-only in the container; names would collide."""
+        svc = SurveyBatchService("bucket", "r")
+        first, second = svc._connect(), svc._connect()
+        dirs = [self._settings(c)[2] for c in (first, second)]
+        assert dirs[0] != dirs[1]
+        assert all(d.startswith(tempfile.gettempdir()) for d in dirs)
+
+    def test_work_over_the_limit_spills_and_leaves_nothing_behind(self):
+        svc = SurveyBatchService("bucket", "r", memory_limit_mb=256, threads=2)
+        conn = svc._connect()
+        spill_dir = self._settings(conn)[2]
+        rows = conn.execute(
+            "SELECT count(*) FROM (SELECT DISTINCT md5(i::VARCHAR) || repeat('x', 100) "
+            "FROM range(3000000) t(i))"
+        ).fetchone()
+        assert rows == (3_000_000,)
+        assert os.path.isdir(spill_dir)
+        # Spilled rows are persona data: other users of the host cannot reach them
+        assert os.stat(os.path.dirname(spill_dir)).st_mode & 0o077 == 0
+        conn.close()
+        assert not os.path.exists(spill_dir)
+
+    def test_sampling_wide_rows_stays_under_a_small_limit(self, tmp_path):
+        """``ORDER BY random()`` does not fit in this limit; the sampling must."""
+        rows = 200_000
+        path = tmp_path / "wide.parquet"
+        duckdb.execute(
+            "COPY (SELECT 'u' || i AS uuid, md5(i::VARCHAR) || repeat('x', 2000) "
+            f"AS persona FROM range({rows}) t(i)) TO '{path}' (FORMAT parquet, ROW_GROUP_SIZE 10000)"
+        )
+        svc = SurveyBatchService("bucket", "r", memory_limit_mb=100, threads=1)
+        conn = svc._connect()
+        # No spilling, so that going over the limit fails instead of slowing down
+        conn.execute("SET temp_directory = ''")
+        conn.execute(f"CREATE VIEW personas AS SELECT * FROM read_parquet('{path}')")
+        svc._duckdb_conns["nemotron"] = conn
+
+        with pytest.raises(duckdb.OutOfMemoryException):
+            conn.execute(
+                "SELECT * FROM personas ORDER BY random() LIMIT 10000"
+            ).fetchall()
+        assert len(svc.filter_and_sample_personas({}, count=10_000)) == 10_000
 
 
 class TestFilteredCount:

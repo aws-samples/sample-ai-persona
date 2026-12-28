@@ -297,6 +297,34 @@ class TestDatasetAnalysisConcurrency:
                 Config()
 
 
+class TestDuckdbLimits:
+    """DUCKDB_MEMORY_LIMIT_MB / DUCKDB_THREADS."""
+
+    def test_defaults(self):
+        from src.config import Config
+
+        with patch.dict(os.environ, {}, clear=True):
+            config = Config()
+            assert config.DUCKDB_MEMORY_LIMIT_MB == 1024
+            assert config.DUCKDB_THREADS == 2
+
+    @pytest.mark.parametrize("name", ["DUCKDB_MEMORY_LIMIT_MB", "DUCKDB_THREADS"])
+    def test_from_env(self, name):
+        from src.config import Config
+
+        with patch.dict(os.environ, {name: "3"}):
+            assert getattr(Config(), name) == 3
+
+    @pytest.mark.parametrize("name", ["DUCKDB_MEMORY_LIMIT_MB", "DUCKDB_THREADS"])
+    @pytest.mark.parametrize("value", ["0", "-1", "1GB"])
+    def test_invalid_value_raises(self, name, value):
+        from src.config import Config
+
+        with patch.dict(os.environ, {name: value}):
+            with pytest.raises(ValueError):
+                Config()
+
+
 class TestClosedFeatureSettings:
     """Per-feature values."""
 
