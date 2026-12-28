@@ -235,11 +235,15 @@ class TestServiceFactorySurveyBatchService:
         mock_config.DYNAMODB_TABLE_PREFIX = "Test"
         mock_config.DYNAMODB_REGION = "us-east-1"
         mock_config.BEDROCK_MODEL_ID = "test-model"
+        mock_config.DUCKDB_MEMORY_LIMIT_MB = 300
+        mock_config.DUCKDB_THREADS = 3
 
         factory = ServiceFactory()
         service = factory.get_survey_batch_service()
         assert service is not None
         assert service.bucket_name == "test-bucket"
+        assert service.memory_limit_mb == 300
+        assert service.threads == 3
 
 
 class TestServiceFactoryDatasetAnalysisService:

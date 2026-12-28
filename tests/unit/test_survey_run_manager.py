@@ -27,6 +27,10 @@ from src.models.external_failure import FailureClass
 from src.models.survey import Survey
 from src.models.survey_run import SurveyRunItem
 from src.models.survey_template import Question, SurveyTemplate, TemplateImage
+from src.prompts.survey_prompts import (
+    PERSONA_ATTRIBUTE_COLUMNS,
+    PERSONA_PROFILE_COLUMNS,
+)
 from src.services.survey_runner_service import (
     ExecutionInfo,
     RunResult,
@@ -1178,6 +1182,21 @@ class TestStart:
         assert "unrelated_column" not in columns
         assert "persona" in columns
 
+    def test_only_the_needed_columns_are_extracted(
+        self, survey_world, rm, batch, clock
+    ):
+        """The extraction reads the prompt's columns, not the whole dataset."""
+        _queue(survey_world, clock, count=10)
+
+        rm.advance()
+
+        columns = batch.filter_and_sample_personas.call_args.kwargs["columns"]
+        assert columns == [
+            "uuid",
+            *PERSONA_ATTRIBUTE_COLUMNS,
+            *PERSONA_PROFILE_COLUMNS,
+        ]
+
     def test_a_lasting_infrastructure_code_at_start_is_not_shown(
         self, survey_world, rm, runner, clock, monkeypatch, logs
     ):
@@ -1565,7 +1584,7 @@ class TestStart:
         )
 
     def test_custom_data_columns_reach_the_prompt(
-        self, survey_world, rm, runner, clock
+        self, survey_world, rm, runner, batch, clock
     ):
         data = survey_world.custom_data("営業データ", "sales")
         survey = _queue(survey_world, clock, datasource=f"custom:{data.id}")
@@ -1574,6 +1593,8 @@ class TestStart:
 
         assert "趣味" in runner.inputs[survey.id][0]["body"]["system"]
         assert "hobby" in runner.personas[survey.id].columns
+        extracted = batch.filter_and_sample_personas.call_args.kwargs["columns"]
+        assert "hobby" in extracted
 
     def test_dataset_not_placed_is_an_error_at_once(
         self, survey_world, rm, runner, batch, clock, monkeypatch

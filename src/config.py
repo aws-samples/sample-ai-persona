@@ -137,6 +137,14 @@ class Config:
     # concurrency x dataset size. Adjust to the deployment's memory.
     DATASET_ANALYSIS_MAX_CONCURRENT_QUERIES: int = 4
 
+    # Limits of each DuckDB connection that reads survey persona data. DuckDB runs in the
+    # web process and would otherwise take most of the machine's memory, so going over must
+    # spill to disk rather than get the task killed. 1024 MiB is about half of what a 4 GiB
+    # task has left beside the app; the rest is for memory DuckDB does not count.
+    DUCKDB_MEMORY_LIMIT_MB: int = 1024
+    # Each thread holds its own buffers, so a fixed number keeps memory use predictable.
+    DUCKDB_THREADS: int = 2
+
     # How long generated candidates (PersonaCandidates) are kept. Only used to compute a candidate's expires_at
     PERSONA_CACHE_TTL_SECONDS: int = 28800  # 8 hours
 
@@ -377,6 +385,15 @@ class Config:
                     f"DATASET_ANALYSIS_MAX_CONCURRENT_QUERIES must be >= 1, got {value}"
                 )
             self.DATASET_ANALYSIS_MAX_CONCURRENT_QUERIES = value
+
+        # An invalid limit stops the start-up instead of failing on the first query.
+        for name in ("DUCKDB_MEMORY_LIMIT_MB", "DUCKDB_THREADS"):
+            limit = os.getenv(name)
+            if limit:
+                value = int(limit)
+                if value < 1:
+                    raise ValueError(f"{name} must be >= 1, got {value}")
+                setattr(self, name, value)
 
         # Override persona generation cache settings from environment variables
         persona_cache_ttl = os.getenv("PERSONA_CACHE_TTL_SECONDS")

@@ -293,6 +293,8 @@ class ServiceFactory:
                     self._survey_batch_service = SurveyBatchService(
                         bucket_name=config.S3_BUCKET_NAME or "",
                         region_name=config.AWS_REGION,
+                        memory_limit_mb=config.DUCKDB_MEMORY_LIMIT_MB,
+                        threads=config.DUCKDB_THREADS,
                     )
         return self._survey_batch_service
 
