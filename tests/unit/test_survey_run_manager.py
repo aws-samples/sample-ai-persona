@@ -30,6 +30,8 @@ from src.models.survey_template import Question, SurveyTemplate, TemplateImage
 from src.prompts.survey_prompts import (
     PERSONA_ATTRIBUTE_COLUMNS,
     PERSONA_PROFILE_COLUMNS,
+    SURVEY_QUESTION_FORMAT_TEMPLATE,
+    format_questions_for_prompt,
 )
 from src.services.survey_runner_service import (
     ExecutionInfo,
@@ -338,9 +340,13 @@ def _template(
     world: SurveyWorld,
     images: Optional[list[TemplateImage]] = None,
     questions: Optional[list[Question]] = None,
+    context: str = "",
 ):
     template = SurveyTemplate.create_new(
-        name="色の調査", questions=list(questions or QUESTIONS), images=images or []
+        name="色の調査",
+        questions=list(questions or QUESTIONS),
+        images=images or [],
+        context=context,
     ).owned_by("a")
     world.template_store.put_new(template)
     return template
@@ -356,10 +362,11 @@ def _queue(
     datasource: str = "nemotron",
     images: Optional[list[TemplateImage]] = None,
     questions: Optional[list[Question]] = None,
+    context: str = "",
 ) -> Survey:
     survey = world.survey(
         "a",
-        _template(world, images, questions),
+        _template(world, images, questions, context),
         status="queued",
         persona_count=count,
         datasource=datasource,
@@ -1451,6 +1458,83 @@ class TestStart:
         assert content[1]["type"] == "image"
         assert content[-1]["type"] == "text"
 
+    def test_without_a_context_the_message_is_only_the_questions(
+        self, survey_world, rm, runner, clock
+    ):
+        survey = _queue(survey_world, clock)
+
+        rm.advance()
+
+        message = runner.inputs[survey.id][0]["body"]["messages"][0]
+        assert message["content"] == [_question_block()]
+
+    def test_with_images_but_no_context_nothing_is_put_between_them(
+        self, survey_world, rm, runner, clock
+    ):
+        _queue(survey_world, clock, images=[_png_image(survey_world)])
+
+        rm.advance()
+
+        body = next(iter(runner.bodies.values()))
+        intro, image, questions = body["messages"][0]["content"]
+        assert intro == {
+            "type": "text",
+            "text": "以下の画像が添付されています:\n- 商品画像\n",
+        }
+        assert image["type"] == "image"
+        assert questions == _question_block()
+
+    def test_every_persona_reads_the_context_before_the_questions(
+        self, survey_world, rm, runner, clock
+    ):
+        """Braces in the user's text reach the model as typed."""
+        context = "微糖の缶コーヒー {} {questions_text} {500}ml\n朝の通勤中"
+        survey = _queue(survey_world, clock, count=10, context=context)
+
+        rm.advance()
+
+        lines = runner.inputs[survey.id]
+        assert len(lines) == 10
+        for line in lines:
+            premise, questions = line["body"]["messages"][0]["content"]
+            assert premise["type"] == "text"
+            assert premise["text"].startswith("【アンケートの前提】\n")
+            assert premise["text"].endswith(context)
+            assert questions == _question_block()
+
+    def test_the_context_comes_after_the_images(self, survey_world, rm, runner, clock):
+        image = _png_image(survey_world)
+        _queue(survey_world, clock, images=[image], context="画像は新しいパッケージ案")
+
+        rm.advance()
+
+        body = next(iter(runner.bodies.values()))
+        content = body["messages"][0]["content"]
+        assert [block["type"] for block in content] == ["text", "image", "text", "text"]
+        assert content[2]["text"].endswith("画像は新しいパッケージ案")
+        assert content[3] == _question_block()
+
+    def test_the_context_is_the_one_at_the_time_of_the_run_request(
+        self, survey_world, rm, runner, clock
+    ):
+        """Editing the template while the survey waits does not change it."""
+        survey = _queue(survey_world, clock, context="実行時の前提")
+        template = survey_world.template_store.get(survey.template_id)
+        survey_world.template_store.update_content(
+            template.edited(
+                name=template.name,
+                questions=template.questions,
+                images=[],
+                context="編集後の前提",
+            )
+        )
+
+        rm.advance()
+
+        premise, _ = runner.inputs[survey.id][0]["body"]["messages"][0]["content"]
+        assert premise["text"].endswith("実行時の前提")
+        assert "編集後の前提" not in premise["text"]
+
     def test_bodies_are_handed_over_as_a_stream(self, survey_world, rm, runner, clock):
         """Bodies for 40 people with images are handed over one by one, not built together (the sender decides the parallelism)."""
         image = _png_image(survey_world)
@@ -1685,6 +1769,14 @@ class TestStart:
         rm.advance()
 
         assert _get(survey_world, survey.id).start_attempts == 1
+
+
+def _question_block() -> dict[str, str]:
+    """The block that asks :data:`QUESTIONS`, whatever comes before it."""
+    text = SURVEY_QUESTION_FORMAT_TEMPLATE.format(
+        questions_text=format_questions_for_prompt(QUESTIONS)
+    )
+    return {"type": "text", "text": text}
 
 
 def _png_image(world: SurveyWorld, *, upload: bool = True) -> TemplateImage:

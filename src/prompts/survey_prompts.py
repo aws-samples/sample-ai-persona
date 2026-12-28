@@ -171,6 +171,12 @@ PERSONA_RESPONSE_ATTITUDE_PREFIX = (
     "- 自由記述では、あなたの具体的な経験・エピソード・こだわりを盛り込むこと\n"
 )
 
+SURVEY_CONTEXT_INTRO = (
+    "【アンケートの前提】\n"
+    "以下は、このアンケートのすべての質問に共通する前提です。"
+    "この内容を踏まえて、各質問に回答してください。\n\n"
+)
+
 SURVEY_QUESTION_FORMAT_TEMPLATE = (
     "以下のアンケートに回答してください。\n\n"
     "【重要】回答は質問IDと回答内容のみを出力してください。思考プロセスや説明文は含めないでください。\n\n"
@@ -367,10 +373,12 @@ def build_survey_user_content(
     questions_text: str,
     image_names: Sequence[str],
     image_blocks: Sequence[Dict[str, Any]],
+    context: str,
 ) -> List[Dict[str, Any]]:
-    """The user message: the image names and images first, then the questions.
+    """The user message: the image names and images, the context, the questions.
 
-    The order is the same as before the move to Step Functions.
+    An empty context adds nothing. The context is appended as it is, never
+    formatted, because the user's text may contain braces.
     """
     content: List[Dict[str, Any]] = []
     if image_blocks:
@@ -379,6 +387,8 @@ def build_survey_user_content(
             {"type": "text", "text": f"以下の画像が添付されています:\n{names}\n"}
         )
         content.extend(image_blocks)
+    if context:
+        content.append({"type": "text", "text": SURVEY_CONTEXT_INTRO + context})
     content.append(
         {
             "type": "text",

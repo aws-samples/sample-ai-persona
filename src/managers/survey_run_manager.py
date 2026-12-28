@@ -271,6 +271,7 @@ class _Request:
     questions_text: str
     image_names: tuple[str, ...]
     image_blocks: tuple[dict[str, Any], ...]
+    context: str
     extra_columns: Optional[list[dict[str, str]]]
 
 
@@ -711,6 +712,7 @@ class SurveyRunManager:
             questions_text=format_questions_for_prompt(list(snapshot.questions)),
             image_names=tuple(img.name for img in snapshot.images),
             image_blocks=tuple(self._image_blocks(survey.id, snapshot)),
+            context=snapshot.context,
             extra_columns=extra_columns,
         )
         self._check_lease()
@@ -775,7 +777,10 @@ class SurveyRunManager:
         sent after it is lost (the PUTs already running are waited for).
         """
         content = build_survey_user_content(
-            request.questions_text, request.image_names, request.image_blocks
+            request.questions_text,
+            request.image_names,
+            request.image_blocks,
+            request.context,
         )
         for row in personas.iter_rows(named=True):
             self._check_lease()
