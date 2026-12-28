@@ -217,6 +217,20 @@ class TestResourceLimits:
         conn.close()
         assert not os.path.exists(spill_dir)
 
+    def test_spilling_is_capped_and_only_the_query_fails(self, monkeypatch):
+        """The disk is shared with the rest of the task, so a query must not fill it."""
+        monkeypatch.setattr(SurveyBatchService, "_SPILL_LIMIT_MB", 50)
+        svc = SurveyBatchService("bucket", "r", memory_limit_mb=256, threads=2)
+        conn = svc._connect()
+        with pytest.raises(
+            duckdb.OutOfMemoryException, match="max_temp_directory_size"
+        ):
+            conn.execute(
+                "SELECT count(*) FROM (SELECT DISTINCT md5(i::VARCHAR) || "
+                "repeat('x', 100) FROM range(3000000) t(i))"
+            ).fetchone()
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+
     def test_sampling_wide_rows_stays_under_a_small_limit(self, tmp_path):
         """``ORDER BY random()`` does not fit in this limit; the sampling must."""
         rows = 200_000

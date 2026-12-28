@@ -114,6 +114,8 @@ class SurveyBatchService:
     """
 
     _CACHE_TTL_SECONDS: int = 300
+    # Per connection. DuckDB's default is 90% of the free disk, which the whole task shares.
+    _SPILL_LIMIT_MB: int = 1024
 
     def __init__(
         self,
@@ -268,6 +270,9 @@ class SurveyBatchService:
         conn.execute("SET memory_limit = $1;", [f"{self.memory_limit_mb}MiB"])
         conn.execute("SET threads = $1;", [self.threads])
         conn.execute("SET temp_directory = $1;", [spill_dir])
+        conn.execute(
+            "SET max_temp_directory_size = $1;", [f"{self._SPILL_LIMIT_MB}MiB"]
+        )
         return conn
 
     def _get_duckdb_conn(
