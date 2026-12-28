@@ -1202,7 +1202,8 @@ class AIService:
             system_prompt: System prompt
 
         Returns:
-            {"summary": str, "questions": [ {question_type, text, options, allow_multiple, max_selections}, ... ]}
+            {"summary": str, "template_name": str, "context": str, "questions": [ {question_type, text, options, allow_multiple, max_selections}, ... ]}
+            ``context`` is "" when the model left it out or did not write text.
         """
         if not messages:
             raise AIServiceError(
@@ -1267,4 +1268,6 @@ class AIService:
 
         data["summary"] = str(data.get("summary", "") or "").strip()
         data["template_name"] = str(data.get("template_name", "") or "").strip()[:50]
+        context = data.get("context")
+        data["context"] = context.strip() if isinstance(context, str) else ""
         return data

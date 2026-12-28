@@ -163,6 +163,33 @@ class TestGenerateSurveyQuestionsDraft:
         )
         assert result["template_name"] == "新商品購入意向調査"
 
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            (
+                {"context": " 微糖の缶コーヒー\n朝の通勤中 \n"},
+                "微糖の缶コーヒー\n朝の通勤中",
+            ),
+            ({"context": ""}, ""),
+            ({"context": None}, ""),
+            ({"context": ["微糖の缶コーヒー"]}, ""),
+            ({}, ""),
+        ],
+        ids=["text", "empty", "null", "not-a-string", "missing"],
+    )
+    def test_context_is_always_a_trimmed_string(
+        self, ai_service: AIService, extra: dict, expected: str
+    ) -> None:
+        payload = {**json.loads(self._draft_json()), **extra}
+        ai_service.bedrock_client.converse.return_value = _mock_converse_response(
+            json.dumps(payload, ensure_ascii=False)
+        )
+        result = ai_service.generate_survey_questions_draft(
+            [{"role": "user", "content": "調査"}]
+        )
+        assert result["context"] == expected
+        assert len(result["questions"]) == 3
+
     def test_template_name_truncated(self, ai_service: AIService) -> None:
         long = "あ" * 100
         payload = json.dumps(

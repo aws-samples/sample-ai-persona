@@ -592,7 +592,11 @@ class SurveyTemplateManager:
     def generate_ai_questions_draft(
         self, principal: Principal, messages: List[Dict[str, str]]
     ) -> Dict[str, Any]:
-        """Generate and return a survey question draft from the conversation history."""
+        """Generate and return a survey question draft from the conversation history.
+
+        A context over the limit is cut, not refused: the user reviews the
+        draft in the form anyway.
+        """
         AccessPolicy.require(principal, Permission.AI_EXECUTE, resource_type=_TEMPLATE)
         if self.ai_service is None:
             raise SurveyTemplateManagerError(
@@ -611,9 +615,11 @@ class SurveyTemplateManager:
                 code=ErrorCode.SURVEY_AI_NO_QUESTIONS,
             )
         self._validate_questions(questions)
+        context = _normalized_context(raw.get("context", ""))
         return {
             "summary": raw.get("summary", ""),
             "template_name": raw.get("template_name", ""),
+            "context": context[:MAX_TEMPLATE_CONTEXT_LENGTH].rstrip(),
             "questions": [q.to_dict() for q in questions],
         }
 

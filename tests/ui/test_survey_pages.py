@@ -6,6 +6,7 @@ deleted groups, Escape), the usage-scope field of custom data import (admin only
 by default), and the member's persona source data screen (no management actions).
 """
 
+import json
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, Generator
@@ -588,6 +589,32 @@ def _submitted_context(ui: UiHarness) -> str:
     )
 
 
+def _draft_with_ai(ui: UiHarness, draft: dict[str, Any]) -> str:
+    """Talk to the AI once, ask for a draft, and return its last chat message."""
+    ui.respond(
+        "/survey/templates/ai-chat", body=json.dumps({"assistant_message": "了解です"})
+    )
+    ui.respond(
+        "/survey/templates/ai-generate",
+        body=json.dumps(
+            {
+                "summary": "",
+                "template_name": "缶コーヒー調査",
+                "questions": [{"question_type": "free_text", "text": "感想は？"}],
+                **draft,
+            }
+        ),
+    )
+    ui.page.get_by_role("button", name="AIで生成").click()
+    ui.page.get_by_placeholder("調査目的やターゲットを入力...").fill("缶コーヒーの調査")
+    ui.page.get_by_role("button", name="送信").click()
+    ui.page.get_by_text("了解です").wait_for()
+    ui.page.get_by_role("button", name="ドラフト生成").click()
+    reply = ui.page.get_by_text("1問のドラフトを左側のフォームに追加しました")
+    reply.wait_for()
+    return str(reply.inner_text())
+
+
 def test_context_field_counts_up_to_the_server_limit(
     ui: UiHarness, screen_client: Any
 ) -> None:
@@ -617,3 +644,39 @@ def test_edit_form_starts_with_the_saved_context(
         ui.load_screen(screen_client, "/survey/templates/t1/edit")
     ui.settle()
     assert _context_field(ui).input_value() == saved
+
+
+def test_draft_fills_a_blank_context_and_says_so(
+    ui: UiHarness, screen_client: Any
+) -> None:
+    ui.load_screen(screen_client, "/survey/templates/new")
+    _context_field(ui).fill("  \n")
+
+    message = _draft_with_ai(ui, {"context": "微糖の缶コーヒー\n朝の通勤中"})
+
+    assert _context_field(ui).input_value() == "微糖の缶コーヒー\n朝の通勤中"
+    assert "アンケートの前提" in message
+
+
+def test_draft_keeps_the_context_the_user_wrote(
+    ui: UiHarness, screen_client: Any
+) -> None:
+    ui.load_screen(screen_client, "/survey/templates/new")
+    _context_field(ui).fill("自分で書いた前提")
+
+    message = _draft_with_ai(ui, {"context": "AIの前提"})
+
+    assert _context_field(ui).input_value() == "自分で書いた前提"
+    assert "アンケートの前提" not in message
+
+
+@pytest.mark.parametrize("draft", [{"context": ""}, {}])
+def test_draft_without_a_context_leaves_the_field_blank(
+    ui: UiHarness, screen_client: Any, draft: dict[str, Any]
+) -> None:
+    ui.load_screen(screen_client, "/survey/templates/new")
+
+    message = _draft_with_ai(ui, draft)
+
+    assert _context_field(ui).input_value() == ""
+    assert "アンケートの前提" not in message

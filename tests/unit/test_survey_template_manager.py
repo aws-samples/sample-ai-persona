@@ -774,6 +774,36 @@ class TestGenerateAIQuestionsDraft:
         assert result["summary"] == "要約"
         assert len(result["questions"]) == 2
 
+    @pytest.mark.parametrize(
+        ("written", "returned"),
+        [
+            ("商品の説明\r\n\x00場面 ", "商品の説明\n場面"),
+            (
+                "あ" * (MAX_TEMPLATE_CONTEXT_LENGTH + 1),
+                "あ" * MAX_TEMPLATE_CONTEXT_LENGTH,
+            ),
+            ("", ""),
+            (None, ""),
+        ],
+        ids=["normalized", "cut-to-the-limit", "empty", "missing"],
+    )
+    def test_returns_a_context_the_form_can_save(self, mgr, ai, written, returned):
+        draft = {
+            "summary": "",
+            "template_name": "",
+            "questions": [{"question_type": "free_text", "text": "Q1"}],
+        }
+        if written is not None:
+            draft["context"] = written
+        ai.generate_survey_questions_draft.return_value = draft
+
+        result = mgr.generate_ai_questions_draft(
+            MEMBER_A, [{"role": "user", "content": "テスト"}]
+        )
+
+        assert result["context"] == returned
+        assert len(result["questions"]) == 1
+
     def test_needs_ai_execute(self, mgr, ai):
         with pytest.raises(AccessDeniedError):
             mgr.generate_ai_questions_draft(NO_ROLE, [{"role": "user", "content": "x"}])

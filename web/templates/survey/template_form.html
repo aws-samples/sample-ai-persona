@@ -416,10 +416,17 @@ function templateForm() {
                     this.name = data.template_name;
                     nameMsg = `\nテンプレート名を「${data.template_name}」に設定しました。`;
                 }
+                // Same for the premise. The chat does not repeat the text, because the
+                // history goes back to the AI with a length limit per message
+                let contextMsg = '';
+                if (data.context && !this.context.trim()) {
+                    this.context = data.context;
+                    contextMsg = '\n「アンケートの前提」に下書きを入れました。事実と違うところがないか確認してください。';
+                }
                 const summary = data.summary ? `\n（${data.summary}）` : '';
                 this.aiMessages.push({
                     role: 'assistant',
-                    content: `${newQuestions.length}問のドラフトを左側のフォームに追加しました。内容を確認・修正して保存してください。${nameMsg}${summary}`
+                    content: `${newQuestions.length}問のドラフトを左側のフォームに追加しました。内容を確認・修正して保存してください。${nameMsg}${contextMsg}${summary}`
                 });
             } catch (e) {
                 this.aiError = 'ドラフト生成に失敗しました: ' + e.message;
