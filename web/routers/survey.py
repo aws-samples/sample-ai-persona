@@ -39,6 +39,7 @@ from src.managers.survey_execution_manager import (
     SurveyExecutionValidationError,
 )
 from src.managers.survey_template_manager import (
+    MAX_TEMPLATE_CONTEXT_LENGTH,
     MAX_TEMPLATE_IMAGES,
     SurveyTemplateManager,
     SurveyTemplateManagerError,
@@ -818,12 +819,13 @@ async def templates_list(
 
 
 def _template_form_limits() -> dict[str, int]:
-    """Image limits the template form shows and checks before uploading."""
+    """Limits the template form shows and checks before sending."""
     max_bytes = FileManager.SURVEY_IMAGE_MAX_SIZE
     return {
         "max_images": MAX_TEMPLATE_IMAGES,
         "max_image_bytes": max_bytes,
         "max_image_mb": max_bytes // (1024 * 1024),
+        "max_context_length": MAX_TEMPLATE_CONTEXT_LENGTH,
     }
 
 
@@ -1247,6 +1249,7 @@ async def result_detail(request: Request, survey_id: str) -> Any:
             "detail": detail,
             "images": images,
             "image_urls": image_urls,
+            "template_context": snapshot.context if snapshot is not None else "",
             "execution_error": execution_error,
         },
     )
@@ -1349,8 +1352,10 @@ async def image_preview_file(request: Request, file_path: str) -> Any:
 # =========================================================================
 
 
-def _form_template(form: Any) -> tuple[str, list[Question], list[TemplateImage]] | None:
-    """Name, questions and images of the template form (``None``: bad questions)."""
+def _form_template(
+    form: Any,
+) -> tuple[str, list[Question], list[TemplateImage], str] | None:
+    """Name, questions, images and context of the form (``None``: bad questions)."""
     name = str(form.get("name", "")).strip()
     try:
         questions_data = json.loads(str(form.get("questions_json", "[]")))
@@ -1361,7 +1366,12 @@ def _form_template(form: Any) -> tuple[str, list[Question], list[TemplateImage]]
         images_data = json.loads(images_json) if images_json.strip() else []
     except json.JSONDecodeError:
         images_data = []
-    return name, _parse_questions(questions_data), _parse_images(images_data)
+    return (
+        name,
+        _parse_questions(questions_data),
+        _parse_images(images_data),
+        str(form.get("context", "")),
+    )
 
 
 def _questions_invalid(request: Request) -> Any:
@@ -1378,7 +1388,7 @@ async def create_template(request: Request) -> Any:
     parsed = _form_template(await request.form())
     if parsed is None:
         return _questions_invalid(request)
-    name, questions, images = parsed
+    name, questions, images, context = parsed
 
     manager = get_template_manager()
     try:
@@ -1389,6 +1399,7 @@ async def create_template(request: Request) -> Any:
             name,
             questions,
             images or None,
+            context,
         )
     except SurveyTemplateManagerError as e:
         if error_kind_of(e) in _ACCESS_KINDS:
@@ -1426,7 +1437,7 @@ async def update_template(request: Request, template_id: str) -> Any:
     parsed = _form_template(await request.form())
     if parsed is None:
         return _questions_invalid(request)
-    name, questions, images = parsed
+    name, questions, images, context = parsed
 
     manager = get_template_manager()
     try:
@@ -1438,6 +1449,7 @@ async def update_template(request: Request, template_id: str) -> Any:
             name,
             questions,
             images or None,
+            context,
         )
     except SurveyTemplateManagerError as e:
         if error_kind_of(e) in _ACCESS_KINDS:

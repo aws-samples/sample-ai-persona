@@ -81,6 +81,17 @@
     </div>
     {% endif %}
 
+    {#- The premise comes from the copy too, so it is the one the personas answered with. #}
+    {% if template_context %}
+    <div class="bg-white rounded-lg shadow-md p-5 mb-6">
+        <h3 class="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-1.5">
+            {{ icon_document("w-5 h-5 text-indigo-600") }}
+            アンケートの前提
+        </h3>
+        <p class="text-sm text-gray-700 whitespace-pre-wrap break-words" data-testid="survey-context">{{ template_context }}</p>
+    </div>
+    {% endif %}
+
     {#- Images come from the copy. The URL redirects to a signed URL only for users who can read. #}
     {% if images %}
     <div class="bg-white rounded-lg shadow-md p-5 mb-6">

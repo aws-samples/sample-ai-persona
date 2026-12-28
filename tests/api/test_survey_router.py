@@ -4,12 +4,14 @@ Runs the real Managers and decision components on top of moto (tests/api/u7_worl
 """
 
 import json
+import re
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
 from urllib.parse import quote, urlencode
 
 import pytest
 
+from src.managers.survey_template_manager import MAX_TEMPLATE_CONTEXT_LENGTH
 from src.models.authz import ResourceType
 from src.models.errors import ErrorCode
 from src.models.survey import (
@@ -18,6 +20,7 @@ from src.models.survey import (
     MIN_SURVEY_PERSONAS,
 )
 from tests.api.u7_world import ADMIN_USER, ME, OTHER, PEER_SUB, ApiWorld
+from web.error_messages import user_message_for_code
 
 TEMPLATE = ResourceType.SURVEY_TEMPLATE
 SURVEY = ResourceType.SURVEY
@@ -39,6 +42,12 @@ def aw(client, survey_world):
 
 def _as(client, user) -> None:
     user.login(client)
+
+
+def _shown_context(html: str) -> str | None:
+    """What the result page's context element holds, or ``None`` without one."""
+    found = re.search(r'<p[^>]*data-testid="survey-context"[^>]*>(.*?)</p>', html, re.S)
+    return found.group(1) if found else None
 
 
 def _preview_route(file_path: str) -> str:
@@ -186,6 +195,63 @@ class TestTemplateAccess:
         assert delete_response.status_code == 200
         assert aw.world.template_store.get(template.id) is None
 
+    def test_the_context_is_saved_and_cleared(self, aw, client):
+        created = client.post(
+            "/survey/templates",
+            data={
+                "name": "前提つき",
+                "questions_json": _QUESTIONS,
+                "context": "微糖の缶コーヒー\r\n朝の通勤中",
+            },
+        )
+        assert created.status_code == 200
+        template = aw.templates.list_templates(ME.principal(), "mine", None).items[0]
+        assert template.context == "微糖の缶コーヒー\n朝の通勤中"
+
+        cleared = client.put(
+            f"/survey/templates/{template.id}",
+            data={"name": "前提なし", "questions_json": _QUESTIONS, "context": ""},
+        )
+        assert cleared.status_code == 200
+        assert aw.world.template_store.get(template.id).context == ""
+
+    @pytest.mark.parametrize("method", ["post", "put"])
+    def test_a_too_long_context_is_an_inline_error_with_the_limit(
+        self, aw, client, method
+    ):
+        template = aw.template(name="旧")
+        url = "/survey/templates" + (f"/{template.id}" if method == "put" else "")
+        response = client.request(
+            method,
+            url,
+            data={
+                "name": "新",
+                "questions_json": _QUESTIONS,
+                "context": "あ" * (MAX_TEMPLATE_CONTEXT_LENGTH + 1),
+            },
+        )
+        assert response.status_code == 400
+        assert response.headers["X-Render-Response"] == "true"
+        message = user_message_for_code(
+            ErrorCode.SURVEY_TEMPLATE_CONTEXT_TOO_LONG,
+            {"max_length": MAX_TEMPLATE_CONTEXT_LENGTH},
+        )
+        assert message in response.text
+        listed = aw.templates.list_templates(ME.principal(), "mine", None)
+        assert [t.name for t in listed.items] == ["旧"]
+
+    def test_the_edit_page_does_not_run_what_the_context_contains(self, aw, client):
+        attack = "</script><script>alert(1)</script>"
+        client.post(
+            "/survey/templates",
+            data={"name": "t", "questions_json": _QUESTIONS, "context": attack},
+        )
+        template = aw.templates.list_templates(ME.principal(), "mine", None).items[0]
+        assert template.context == attack
+        html = client.get(f"/survey/templates/{template.id}/edit").text
+        assert "alert(1)" in html
+        assert attack not in html
+
     def test_image_that_cannot_be_attached_is_not_found(self, aw, client):
         from src.models.errors import CodedError, ErrorCode
 
@@ -313,7 +379,6 @@ class TestStart:
     def test_no_runner_is_a_config_error_and_nothing_is_saved(self, aw, client):
         """Locally, a CONFIG error is shown on the start screen and nothing is saved."""
         from src.models.errors import ErrorCode
-        from web.error_messages import user_message_for_code
 
         aw.runner_configured = False
         template = aw.template()
@@ -375,6 +440,37 @@ class TestResults:
         assert "他人の結果" not in html
         shared = client.get("/survey/results?tab=shared").text
         assert "共有された結果" in shared
+
+    def test_detail_shows_the_context_used_at_run_time(self, aw, client):
+        """The copy is shown even after the template was edited, as text only."""
+        template = aw.template(
+            name="前提つき", context="<b>微糖</b>の缶コーヒー\n朝の通勤中"
+        )
+        survey = aw.world.survey(ME.sub, template)
+        aw.world.template_store.update_content(
+            template.edited(
+                name=template.name,
+                questions=template.questions,
+                images=[],
+                context="編集後の前提",
+            )
+        )
+
+        html = client.get(f"/survey/results/{survey.id}").text
+
+        assert _shown_context(html) == "&lt;b&gt;微糖&lt;/b&gt;の缶コーヒー\n朝の通勤中"
+        assert "編集後の前提" not in html
+
+    @pytest.mark.parametrize("snapshot", [True, False])
+    def test_detail_without_a_context_has_no_section_for_it(self, aw, client, snapshot):
+        """An old survey without a copy does not borrow the template's context."""
+        template = aw.template(context="" if snapshot else "今のテンプレートの前提")
+        survey = aw.world.survey(ME.sub, template, snapshot=snapshot)
+
+        html = client.get(f"/survey/results/{survey.id}").text
+
+        assert _shown_context(html) is None
+        assert "今のテンプレートの前提" not in html
 
     def test_zero_results(self, aw, client):
         html = client.get("/survey/results").text
@@ -572,7 +668,6 @@ class TestResults:
     def test_detail_of_an_interrupted_old_survey_shows_the_error(self, aw, client):
         """A running one from before the switch is reported as an interruption error."""
         from src.models.errors import ErrorCode
-        from web.error_messages import user_message_for_code
 
         survey = aw.survey(status="running")
 

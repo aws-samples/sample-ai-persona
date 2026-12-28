@@ -6,6 +6,7 @@ deleted groups, Escape), the usage-scope field of custom data import (admin only
 by default), and the member's persona source data screen (no management actions).
 """
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Generator
 from unittest.mock import Mock, patch
@@ -570,3 +571,49 @@ def test_template_form_ignores_files_added_while_uploading(
         MAX_TEMPLATE_IMAGES,
     )
     assert count == MAX_TEMPLATE_IMAGES
+
+
+# =============================================================================
+# Premise shared by all questions (template form)
+# =============================================================================
+
+
+def _context_field(ui: UiHarness) -> Any:
+    return ui.page.get_by_label("アンケートの前提")
+
+
+def _submitted_context(ui: UiHarness) -> str:
+    return ui.page.evaluate(
+        "() => new FormData(document.querySelector('#template-form')).get('context')"
+    )
+
+
+def test_context_field_counts_up_to_the_server_limit(
+    ui: UiHarness, screen_client: Any
+) -> None:
+    from src.managers.survey_template_manager import MAX_TEMPLATE_CONTEXT_LENGTH
+
+    ui.load_screen(screen_client, "/survey/templates/new")
+    field = _context_field(ui)
+    assert field.get_attribute("maxlength") == str(MAX_TEMPLATE_CONTEXT_LENGTH)
+    assert field.get_attribute("required") is None
+    count = ui.page.locator("[data-testid='template-context-count']")
+    assert count.inner_text() == f"0/{MAX_TEMPLATE_CONTEXT_LENGTH}文字"
+
+    field.fill("商品\n場面")
+
+    ui.settle()
+    assert count.inner_text() == f"5/{MAX_TEMPLATE_CONTEXT_LENGTH}文字"
+    assert _submitted_context(ui).splitlines() == ["商品", "場面"]
+
+
+def test_edit_form_starts_with_the_saved_context(
+    ui: UiHarness, screen_client: Any
+) -> None:
+    saved = "「モーニング」'微糖'\n1本 \"150円\" </script> \\n"
+    manager = Mock()
+    manager.get_template_for_edit.return_value = replace(MINE, context=saved)
+    with patch("web.routers.survey.get_template_manager", return_value=manager):
+        ui.load_screen(screen_client, "/survey/templates/t1/edit")
+    ui.settle()
+    assert _context_field(ui).input_value() == saved
