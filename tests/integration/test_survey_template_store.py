@@ -1,8 +1,8 @@
 """Integration tests for SurveyTemplateStore (reading and writing the template body), using moto.
 
 A new item is written conditioned on the ID not existing yet and does not write
-sharing; it appears in OwnerIndex. Edits touch only name, questions, images and
-updated_at. Batch reads are strongly consistent and re-read unprocessed keys. The body
+sharing; it appears in OwnerIndex. Edits touch only name, questions, images, context
+and updated_at. Batch reads are strongly consistent and re-read unprocessed keys. The body
 size is estimated.
 """
 
@@ -157,7 +157,12 @@ class TestUpdateContent:
                 },
                 "created_at": "2030-01-01T00:00:00",
             }
-        ).edited(name="編集後", questions=[Question.create_free_text("Q2")], images=[])
+        ).edited(
+            name="編集後",
+            questions=[Question.create_free_text("Q2")],
+            images=[],
+            context="",
+        )
         put = Mock(wraps=client.put_item)
         client.put_item = put
 
@@ -177,16 +182,62 @@ class TestUpdateContent:
         store.put_new(template)
 
         store.update_content(
-            template.edited(name="t", questions=template.questions, images=[image])
+            template.edited(
+                name="t", questions=template.questions, images=[image], context=""
+            )
         )
         assert store.get(template.id, consistent=True).images[0].file_path == (
             "s3://b/k.png"
         )
 
         store.update_content(
-            template.edited(name="t", questions=template.questions, images=[])
+            template.edited(
+                name="t", questions=template.questions, images=[], context=""
+            )
         )
         assert "images" not in _raw(client, template.id)
+
+    def test_writes_and_clears_the_context(self, store, client):
+        template = _template()
+        store.put_new(template)
+
+        store.update_content(
+            template.edited(
+                name="t",
+                questions=template.questions,
+                images=[],
+                context="微糖の缶コーヒー\n朝の通勤中",
+            )
+        )
+        read = store.get(template.id, consistent=True)
+        assert read.context == "微糖の缶コーヒー\n朝の通勤中"
+
+        store.update_content(
+            template.edited(
+                name="t", questions=template.questions, images=[], context=""
+            )
+        )
+        assert "context" not in _raw(client, template.id)
+        assert store.get(template.id, consistent=True).context == ""
+
+    @pytest.mark.parametrize("kept", ["images", "context"])
+    def test_clearing_one_optional_column_keeps_the_other(self, store, kept):
+        image = TemplateImage.create_new("img", "s3://b/k.png", "image/png", "k.png")
+        template = _template(images=[image], context="微糖の缶コーヒー")
+        store.put_new(template)
+
+        store.update_content(
+            template.edited(
+                name="t",
+                questions=template.questions,
+                images=[image] if kept == "images" else [],
+                context="微糖の缶コーヒー" if kept == "context" else "",
+            )
+        )
+
+        read = store.get(template.id, consistent=True)
+        assert bool(read.images) is (kept == "images")
+        assert bool(read.context) is (kept == "context")
 
     def test_deleted_template_is_false_and_creates_nothing(self, store, client):
         template = _template()

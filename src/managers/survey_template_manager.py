@@ -58,6 +58,8 @@ _TEMPLATE = ResourceType.SURVEY_TEMPLATE
 MAX_TEMPLATE_BYTES = 200 * 1024
 #: Images one template may carry (questions refer to them by name).
 MAX_TEMPLATE_IMAGES = 3
+#: Characters of the premise shared by all questions (sent with every request).
+MAX_TEMPLATE_CONTEXT_LENGTH = 2000
 #: Owner label of a template without owner.
 OWNER_UNKNOWN = "所有者不明"
 #: Most rows a search returns.
@@ -149,12 +151,14 @@ class SurveyTemplateManager:
         name: str,
         questions: List[Question],
         images: Optional[List[TemplateImage]] = None,
+        context: str = "",
     ) -> SurveyTemplate:
         """Create a template owned by ``principal``.
 
         Raises:
             AccessDeniedError: The user lacks ``resource:create``.
-            SurveyTemplateValidationError: Invalid name, questions or images.
+            SurveyTemplateValidationError: Invalid name, questions or images, or
+                ``SURVEY_TEMPLATE_CONTEXT_TOO_LONG``.
             CodedError: ``SURVEY_TEMPLATE_TOO_LARGE`` (nothing written), the
                 attachment's codes (the body is removed again) or
                 ``SURVEY_OPERATION_FAILED``.
@@ -166,10 +170,14 @@ class SurveyTemplateManager:
         self._validate_questions(questions)
         if images:
             self._validate_images(images)
+        context = self._checked_context(context)
         file_ids = [self._image_file_id(principal, img) for img in images or []]
 
         template = SurveyTemplate.create_new(
-            name=name.strip(), questions=questions, images=images or []
+            name=name.strip(),
+            questions=questions,
+            images=images or [],
+            context=context,
         ).owned_by(principal.sub)
         self._check_size(template)
         try:
@@ -409,8 +417,9 @@ class SurveyTemplateManager:
         name: str,
         questions: List[Question],
         images: Optional[List[TemplateImage]] = None,
+        context: str = "",
     ) -> SurveyTemplate:
-        """Change the name, questions and images only.
+        """Change the name, questions, images and context only.
 
         New images are attached; images taken off are deleted (results
         stop showing them as well).
@@ -425,10 +434,14 @@ class SurveyTemplateManager:
         self._validate_questions(questions)
         if images:
             self._validate_images(images)
+        context = self._checked_context(context)
         self._ensure_manageable(principal, template_id)
         existing = self._body(template_id)
         updated = existing.edited(
-            name=name.strip(), questions=questions, images=images or []
+            name=name.strip(),
+            questions=questions,
+            images=images or [],
+            context=context,
         )
         self._check_size(updated)
         kept = {img.file_path for img in images or []}
@@ -579,7 +592,11 @@ class SurveyTemplateManager:
     def generate_ai_questions_draft(
         self, principal: Principal, messages: List[Dict[str, str]]
     ) -> Dict[str, Any]:
-        """Generate and return a survey question draft from the conversation history."""
+        """Generate and return a survey question draft from the conversation history.
+
+        A context over the limit is cut, not refused: the user reviews the
+        draft in the form anyway.
+        """
         AccessPolicy.require(principal, Permission.AI_EXECUTE, resource_type=_TEMPLATE)
         if self.ai_service is None:
             raise SurveyTemplateManagerError(
@@ -598,9 +615,11 @@ class SurveyTemplateManager:
                 code=ErrorCode.SURVEY_AI_NO_QUESTIONS,
             )
         self._validate_questions(questions)
+        context = _normalized_context(raw.get("context", ""))
         return {
             "summary": raw.get("summary", ""),
             "template_name": raw.get("template_name", ""),
+            "context": context[:MAX_TEMPLATE_CONTEXT_LENGTH].rstrip(),
             "questions": [q.to_dict() for q in questions],
         }
 
@@ -632,6 +651,19 @@ class SurveyTemplateManager:
                     code=ErrorCode.SURVEY_TEMPLATE_TOO_FEW_OPTIONS,
                     context={"question_text": q.text},
                 )
+
+    @staticmethod
+    def _checked_context(context: str) -> str:
+        """The normalized context, refused when it is over the limit."""
+        normalized = _normalized_context(context)
+        if len(normalized) > MAX_TEMPLATE_CONTEXT_LENGTH:
+            raise SurveyTemplateValidationError(
+                f"context length {len(normalized)} exceeds "
+                f"{MAX_TEMPLATE_CONTEXT_LENGTH}",
+                code=ErrorCode.SURVEY_TEMPLATE_CONTEXT_TOO_LONG,
+                context={"max_length": MAX_TEMPLATE_CONTEXT_LENGTH},
+            )
+        return normalized
 
     @staticmethod
     def _validate_images(images: List[TemplateImage]) -> None:
@@ -738,6 +770,18 @@ class SurveyTemplateManager:
             f"ai generated question type {qtype!r} is invalid",
             code=ErrorCode.SURVEY_AI_NO_QUESTIONS,
         )
+
+
+def _normalized_context(text: str) -> str:
+    """``text`` with LF line ends, no other control characters, and trimmed.
+
+    Browsers submit a textarea with CRLF although ``maxlength`` counts LF, so
+    the length may only be checked after this.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(
+        ch for ch in lines if ch in "\n\t" or unicodedata.category(ch) != "Cc"
+    ).strip()
 
 
 def _stored_file_id(image: TemplateImage) -> Optional[str]:

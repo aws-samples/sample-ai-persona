@@ -135,6 +135,7 @@ class TestAiGenerate:
         aw.ai.generate_survey_questions_draft.return_value = {
             "summary": "飲料の購買調査",
             "template_name": "飲料アンケート",
+            "context": "新しい微糖の缶コーヒー",
             "questions": [
                 {
                     "question_type": "multiple_choice",
@@ -155,6 +156,7 @@ class TestAiGenerate:
         body = response.json()
         assert body["summary"] == "飲料の購買調査"
         assert body["template_name"] == "飲料アンケート"
+        assert body["context"] == "新しい微糖の缶コーヒー"
         choice, free, scale = body["questions"]
         assert choice["question_type"] == "multiple_choice"
         assert choice["text"] == "好きな味は？"

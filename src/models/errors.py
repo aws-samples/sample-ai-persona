@@ -470,6 +470,11 @@ class ErrorCode(StrEnum):
     # A template body over 200KB, or a survey body (with its
     # template snapshot) over 350KB. The user shortens the questions.
     SURVEY_TEMPLATE_TOO_LARGE = ("survey_template_too_large", ErrorKind.CAPACITY)
+    # The premise shared by all questions is over its limit. The user shortens it.
+    SURVEY_TEMPLATE_CONTEXT_TOO_LONG = (
+        "survey_template_context_too_long",
+        ErrorKind.CAPACITY,
+    )
     # The insight report would push the survey body over 350KB.
     SURVEY_REPORT_TOO_LARGE = ("survey_report_too_large", ErrorKind.CAPACITY)
     # An image of the template snapshot could not be read while

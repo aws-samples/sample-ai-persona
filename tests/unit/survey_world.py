@@ -276,6 +276,7 @@ class SurveyWorld:
         name: str = "テンプレート",
         *,
         images: list[TemplateImage] | None = None,
+        context: str = "",
         created_at: datetime | None = None,
     ) -> SurveyTemplate:
         template = SurveyTemplate.create_new(
@@ -285,6 +286,7 @@ class SurveyWorld:
                 Question.create_scale_rating("満足度は？"),
             ],
             images=images or [],
+            context=context,
         )
         if created_at is not None:
             template = replace(template, created_at=created_at, updated_at=created_at)

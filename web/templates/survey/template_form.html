@@ -90,6 +90,21 @@
             </div>
         </div>
 
+        <!-- Premise shared by all questions -->
+        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+            <div class="flex justify-between items-center mb-2">
+                <label for="template-context" class="text-lg font-semibold text-gray-900">アンケートの前提（オプション）</label>
+                <span id="template-context-count" data-testid="template-context-count" class="text-sm text-gray-500"
+                      x-text="context.length + '/' + maxContextLength + '文字'"></span>
+            </div>
+            <p id="template-context-help" class="text-xs text-gray-500 mb-3">商品・サービスの説明や、回答する場面など、すべての質問に共通する説明をここに1回だけ書けます。回答するペルソナは全員、この内容を踏まえて質問に答えます。調査のねらいや期待する答えを書くと、回答が偏ることがあります。</p>
+            <textarea id="template-context" name="context" x-model="context" rows="5"
+                      maxlength="{{ max_context_length }}"
+                      aria-describedby="template-context-help template-context-count"
+                      placeholder="例:&#10;【商品】1本150円の微糖の缶コーヒー。これまでの商品より砂糖を30%減らしました。&#10;【場面】平日の朝、通勤の途中でコンビニに立ち寄り、飲み物を選んでいます。"
+                      class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-teal-500 focus:border-teal-500"></textarea>
+        </div>
+
         <!-- Question list -->
         <div class="bg-white rounded-lg shadow-md p-6 mb-6">
             <div class="flex justify-between items-center mb-4">
@@ -292,6 +307,8 @@ function templateForm() {
 
     return {
         name: '{{ template.name if template else "" }}',
+        context: {{ (template.context if template else "") | tojson }},
+        maxContextLength: {{ max_context_length }},
         questions: initialQuestions.map(q => ({...q, _key: keyCounter++})),
         maxImages: {{ max_images }},
         maxImageBytes: {{ max_image_bytes }},
@@ -399,10 +416,20 @@ function templateForm() {
                     this.name = data.template_name;
                     nameMsg = `\nテンプレート名を「${data.template_name}」に設定しました。`;
                 }
+                // Same for the premise. The chat does not repeat the text, because the
+                // history goes back to the AI with a length limit per message
+                let contextMsg = '';
+                if (data.context && !this.context.trim()) {
+                    this.context = data.context;
+                    contextMsg = '\n「アンケートの前提」に下書きを入れました。事実と違うところがないか確認してください。';
+                } else if (data.context) {
+                    // The questions do not repeat the drafted premise, so one of them may rely on a missing fact
+                    contextMsg = '\n「アンケートの前提」は入力済みのため変更していません。質問に必要な説明が入っているか確認してください。';
+                }
                 const summary = data.summary ? `\n（${data.summary}）` : '';
                 this.aiMessages.push({
                     role: 'assistant',
-                    content: `${newQuestions.length}問のドラフトを左側のフォームに追加しました。内容を確認・修正して保存してください。${nameMsg}${summary}`
+                    content: `${newQuestions.length}問のドラフトを左側のフォームに追加しました。内容を確認・修正して保存してください。${nameMsg}${contextMsg}${summary}`
                 });
             } catch (e) {
                 this.aiError = 'ドラフト生成に失敗しました: ' + e.message;

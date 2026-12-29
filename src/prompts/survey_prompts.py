@@ -38,6 +38,7 @@ SURVEY_CHAT_SYSTEM_PROMPT = (
     "作成するのを支援するアシスタントです。\n\n"
     "【対話方針】\n"
     "- 調査目的・想定ターゲット・聞きたい観点を不足なくヒアリングする。\n"
+    "- 回答者が答えるために知っておく必要がある前提（評価してもらう商品・サービスの内容、利用や購入の場面など）も確認する。\n"
     "- 不明点は一度に1〜2問程度の簡潔な質問で尋ねる。\n"
     "- 既に十分情報が集まったと判断したら、『ドラフトを生成する準備ができました。右のパネルの「ドラフト生成」ボタンを押してください。』と案内する。\n"
     "- 回答は日本語で、親しみやすく簡潔に。Markdown記号は控えめに。\n"
@@ -56,11 +57,20 @@ SURVEY_DRAFT_SYSTEM_PROMPT = (
     "- 設問文は簡潔で回答者が一意に解釈できる表現にする。\n"
     "- 必要に応じて選択式・自由記述・スケール評価をバランスよく組み合わせる。\n"
     "- template_name はアンケート内容を端的に表す30文字以内の日本語の名称にする。\n\n"
+    "【context（アンケートの前提）の要件】\n"
+    "context は、回答者が質問に答える前に読む説明文です。\n"
+    "- 複数の設問に共通する前提（商品・サービスの説明、回答する場面など）だけを書く。1つの設問にしか関係しない説明は、その設問文に書く。\n"
+    "- ユーザーが会話の中で述べた事実だけを書く。述べられていない機能・価格・特徴などを推測で補わない。\n"
+    "- 調査の目的・仮説・期待する結果は書かない。回答者を誘導してしまうため。\n"
+    "- context に書いた内容を設問文で繰り返さない。\n"
+    "- 500文字程度までにまとめる。JSONの文字列なので、改行は \\n と書く。\n"
+    "- 共通の前提がなければ空文字にする。\n\n"
     "【出力形式】\n"
     "以下の JSON のみを出力してください。前置き・後書き・Markdownコードブロックは一切不要です。\n\n"
     "{\n"
     '  "template_name": "アンケートテンプレート名",\n'
     '  "summary": "生成した設問の狙いを1〜2行で説明",\n'
+    '  "context": "全設問に共通する前提。なければ空文字",\n'
     '  "questions": [\n'
     "    {\n"
     '      "question_type": "multiple_choice",\n'
@@ -169,6 +179,12 @@ PERSONA_RESPONSE_ATTITUDE_PREFIX = (
     "- あなたの職業経験、文化的背景、価値観、日常の習慣に根ざした、あなたならではの視点で回答すること\n"
     "- 一般論や模範的な回答ではなく、あなた個人の本音・実感を反映すること\n"
     "- 自由記述では、あなたの具体的な経験・エピソード・こだわりを盛り込むこと\n"
+)
+
+SURVEY_CONTEXT_INTRO = (
+    "【アンケートの前提】\n"
+    "以下は、このアンケートのすべての質問に共通する前提です。"
+    "この内容を踏まえて、各質問に回答してください。\n\n"
 )
 
 SURVEY_QUESTION_FORMAT_TEMPLATE = (
@@ -367,10 +383,12 @@ def build_survey_user_content(
     questions_text: str,
     image_names: Sequence[str],
     image_blocks: Sequence[Dict[str, Any]],
+    context: str,
 ) -> List[Dict[str, Any]]:
-    """The user message: the image names and images first, then the questions.
+    """The user message: the image names and images, the context, the questions.
 
-    The order is the same as before the move to Step Functions.
+    An empty context adds nothing. The context is appended as it is, never
+    formatted, because the user's text may contain braces.
     """
     content: List[Dict[str, Any]] = []
     if image_blocks:
@@ -379,6 +397,8 @@ def build_survey_user_content(
             {"type": "text", "text": f"以下の画像が添付されています:\n{names}\n"}
         )
         content.extend(image_blocks)
+    if context:
+        content.append({"type": "text", "text": SURVEY_CONTEXT_INTRO + context})
     content.append(
         {
             "type": "text",

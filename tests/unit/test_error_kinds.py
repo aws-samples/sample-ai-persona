@@ -336,6 +336,7 @@ class TestSurveyOrgAssetCodes:
             ("CUSTOM_PERSONA_DATA_NAME_INVALID", ErrorKind.VALIDATION),
             ("CUSTOM_PERSONA_DATA_NAME_TAKEN", ErrorKind.VALIDATION),
             ("SURVEY_TEMPLATE_TOO_LARGE", ErrorKind.CAPACITY),
+            ("SURVEY_TEMPLATE_CONTEXT_TOO_LONG", ErrorKind.CAPACITY),
             ("SURVEY_REPORT_TOO_LARGE", ErrorKind.CAPACITY),
             ("SURVEY_TEMPLATE_IMAGE_UNAVAILABLE", ErrorKind.TRANSIENT),
         ],

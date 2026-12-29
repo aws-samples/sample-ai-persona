@@ -124,14 +124,16 @@ class TemplateSnapshot:
     name: str
     questions: tuple[Question, ...]
     images: tuple[TemplateImage, ...] = ()
+    context: str = ""
 
     @classmethod
     def from_template(cls, template: SurveyTemplate) -> "TemplateSnapshot":
-        """Copy the name, questions and image references of ``template``."""
+        """Copy the name, questions, image references and context of ``template``."""
         return cls(
             name=template.name,
             questions=tuple(template.questions),
             images=tuple(template.images or ()),
+            context=template.context,
         )
 
     def image(self, image_id: str) -> Optional[TemplateImage]:
@@ -139,13 +141,15 @@ class TemplateSnapshot:
         return next((img for img in self.images if img.id == image_id), None)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert the snapshot to a dictionary (no empty image list)."""
+        """Convert the snapshot to a dictionary (no empty image list or context)."""
         data: Dict[str, Any] = {
             "name": self.name,
             "questions": [q.to_dict() for q in self.questions],
         }
         if self.images:
             data["images"] = [img.to_dict() for img in self.images]
+        if self.context:
+            data["context"] = self.context
         return data
 
     @classmethod
@@ -155,6 +159,7 @@ class TemplateSnapshot:
             name=str(data["name"]),
             questions=tuple(Question.from_dict(q) for q in data.get("questions", [])),
             images=tuple(TemplateImage.from_dict(i) for i in data.get("images", [])),
+            context=str(data.get("context") or ""),
         )
 
 
